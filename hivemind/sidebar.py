@@ -10,7 +10,14 @@ from .protocol import indicator_for_state, truncate
 
 
 def _ch(name: str, fallback: str) -> str:
-    return chr(getattr(curses, name)) if hasattr(curses, name) else fallback
+    value = getattr(curses, name, None)
+    if value is None:
+        return fallback
+    try:
+        codepoint = int(value)
+        return chr(codepoint) if 0 <= codepoint <= 0x10FFFF else fallback
+    except (TypeError, ValueError, OverflowError):
+        return fallback
 
 
 def _init_theme() -> None:

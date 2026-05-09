@@ -1,10 +1,12 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from hivemind.cli import _cleanup_stale_daemon_lock, _daemon_debug_state, _daemon_lock_is_live, _write_daemon_lock
 from hivemind.config import AppConfig, ProfileConfig
 from hivemind.proctitle import set_process_title
+from hivemind.sidebar import _ch
 
 
 class CliTests(unittest.TestCase):
@@ -34,6 +36,14 @@ class CliTests(unittest.TestCase):
 
     def test_set_process_title_does_not_error(self):
         set_process_title("hivemind-test")
+
+    def test_sidebar_acs_fallbacks_to_ascii(self):
+        with mock.patch("hivemind.sidebar.curses.ACS_ULCORNER", 0x110000, create=True):
+            self.assertEqual(_ch("ACS_ULCORNER", "+"), "+")
+
+    def test_sidebar_acs_byte_value_is_decoded(self):
+        with mock.patch("hivemind.sidebar.curses.ACS_ULCORNER", ord("q"), create=True):
+            self.assertEqual(_ch("ACS_ULCORNER", "+"), "q")
 
 
 if __name__ == "__main__":
