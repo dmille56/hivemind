@@ -90,6 +90,33 @@ Then source it from your tmux config:
 source-file ~/path/to/HiveMind/tmux/hivemind.tmux
 ```
 
+## Keybindings
+
+HiveMind uses a two-step tmux flow:
+
+1. Press your tmux prefix.
+2. Press `h` to enter the HiveMind key table.
+3. Press one more key for the action.
+
+Bindings:
+
+- `prefix + h`, then `h`: toggle the sidebar
+- `prefix + h`, then `n`: create a new tab
+- `prefix + h`, then `x`: delete the current tab
+- `prefix + h`, then `,`: previous tab
+- `prefix + h`, then `.`: next tab
+- `prefix + h`, then `1` through `9`: select tab 1 through 9
+- `prefix + h`, then `?`: show the hint overlay
+- `prefix + h`, then `q` or `Escape`: leave the HiveMind table
+
+Opening the sidebar with `prefix + h`, then `h` also flashes the hint overlay for a few seconds.
+
+If you want, you can also regenerate the tmux binding file with:
+
+```bash
+hivemind tmux config tmux/hivemind.tmux
+```
+
 ## Development
 
 ### Python workflow

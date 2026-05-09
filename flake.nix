@@ -25,7 +25,11 @@
           };
           format = "pyproject";
 
-          nativeBuildInputs = [ pkgs.makeWrapper ];
+          nativeBuildInputs = [
+            pkgs.makeWrapper
+            python.pkgs.setuptools
+            python.pkgs.wheel
+          ];
 
           postInstall = ''
             wrapProgram "$out/bin/hivemind" \

@@ -37,6 +37,8 @@ class HiveMindDaemon:
         self.tabs: list[Tab] = []
         self.active_index = 0
         self.sidebar_visible = True
+        self.hint_overlay_started_at: float = 0.0
+        self.hint_overlay_until: float = 0.0
         self._server: asyncio.AbstractServer | None = None
         self._lock = asyncio.Lock()
         self._should_stop = asyncio.Event()
@@ -198,6 +200,8 @@ class HiveMindDaemon:
         ]
         return {
             "sidebar_visible": self.sidebar_visible,
+            "hint_overlay_started_at": self.hint_overlay_started_at,
+            "hint_overlay_until": self.hint_overlay_until,
             "active_index": self.active_index,
             "tabs": tabs,
             "animation": {
@@ -219,6 +223,10 @@ class HiveMindDaemon:
                 return {"ok": True, "state": self.snapshot()}
             if command == "toggle":
                 await self.toggle_sidebar()
+                return {"ok": True, "state": self.snapshot()}
+            if command == "hints":
+                self.hint_overlay_started_at = now_ts()
+                self.hint_overlay_until = self.hint_overlay_started_at + 8
                 return {"ok": True, "state": self.snapshot()}
             if command == "next":
                 await self.next_tab()
