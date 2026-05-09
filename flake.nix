@@ -25,6 +25,10 @@
           };
           format = "pyproject";
 
+          propagatedBuildInputs = [
+            python.pkgs.setproctitle
+          ];
+
           nativeBuildInputs = [
             pkgs.makeWrapper
             python.pkgs.setuptools
@@ -37,7 +41,9 @@
           '';
         };
 
-        devPython = python.withPackages (ps: [ ]);
+        devPython = python.withPackages (ps: [
+          ps.setproctitle
+        ]);
       in {
         packages.default = hivemindApp;
         packages.hivemind = hivemindApp;
