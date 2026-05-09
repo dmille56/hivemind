@@ -90,6 +90,8 @@ Then source it from your tmux config:
 source-file ~/path/to/HiveMind/tmux/hivemind.tmux
 ```
 
+The tmux bindings fall back to `nix run` if `hivemind` is not on `PATH`, which helps when tmux was started before `nix develop`.
+
 ## Keybindings
 
 HiveMind uses a two-step tmux flow:
