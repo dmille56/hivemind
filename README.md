@@ -1,0 +1,129 @@
+# HiveMind
+
+HiveMind is a tmux sidebar controller for Pi coding agents.
+
+It manages agent tabs, shows status indicators, plays sounds, and renders a looped animation area in the sidebar.
+
+## Features
+
+- tmux sidebar with tabs
+- Pi RPC agent per tab
+- status indicators for busy, idle, new, stale, requesting permissions, and error states
+- keybindings for tab management and sidebar toggling
+- profile-based sounds and animation assets
+- optional background music
+
+## Requirements
+
+- Python 3.13+
+- `tmux` 3.6+
+- `pi` on your `PATH`
+- optional audio player: `mpv`, `ffplay`, `paplay`, or `aplay`
+
+## Install
+
+### Option 1: Python
+
+```bash
+python -m pip install -e .
+```
+
+### Option 2: Nix
+
+```bash
+nix develop
+```
+
+To run the packaged app from Nix:
+
+```bash
+nix run .#hivemind -- sidebar
+```
+
+## Configuration
+
+Copy the example config:
+
+```bash
+cp hivemind.example.toml hivemind.toml
+```
+
+The default config uses:
+
+- `.hivemind/` for local runtime state
+- `.pi-agent/` for Pi agent state
+- `assets/animations/default.json` for the placeholder animation
+
+## Usage
+
+### Start the sidebar
+
+```bash
+hivemind sidebar
+```
+
+### Toggle the tmux sidebar
+
+```bash
+hivemind tmux toggle
+```
+
+### Create / manage tabs
+
+```bash
+hivemind ctl new
+hivemind ctl next
+hivemind ctl prev
+hivemind ctl select 0
+hivemind ctl delete
+```
+
+### Generate tmux bindings
+
+```bash
+hivemind tmux config tmux/hivemind.tmux
+```
+
+Then source it from your tmux config:
+
+```tmux
+source-file ~/path/to/HiveMind/tmux/hivemind.tmux
+```
+
+## Development
+
+### Python workflow
+
+```bash
+python -m unittest discover -s tests
+python -m compileall hivemind tests
+```
+
+### Nix workflow
+
+```bash
+nix develop
+```
+
+Inside the shell, the repo sets `PI_CODING_AGENT_DIR=.pi-agent` automatically.
+
+## Project layout
+
+```text
+hivemind/            Python package
+assets/              Animation assets
+tmux/                tmux binding file
+tests/               Unit tests
+```
+
+## Status
+
+This repo currently contains the MVP scaffold:
+
+- daemon and tab state management
+- curses sidebar renderer
+- tmux control helpers
+- sound hooks
+- basic animation playback
+
+The next major step is deeper Pi event streaming and richer sidebar interactivity.
