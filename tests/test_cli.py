@@ -1,0 +1,36 @@
+from pathlib import Path
+import tempfile
+import unittest
+
+from hivemind.cli import _cleanup_stale_daemon_lock, _daemon_debug_state, _daemon_lock_is_live, _write_daemon_lock
+from hivemind.config import AppConfig, ProfileConfig
+
+
+class CliTests(unittest.TestCase):
+    def test_daemon_lock_helpers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = Path(tmp) / "daemon.lock"
+            self.assertTrue(_write_daemon_lock(lock_path))
+            self.assertTrue(_daemon_lock_is_live(lock_path))
+            lock_path.write_text('{"pid": 999999, "started_at": 0}', encoding="utf-8")
+            _cleanup_stale_daemon_lock(lock_path)
+            self.assertFalse(lock_path.exists())
+
+    def test_daemon_debug_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = AppConfig(
+                root_dir=root,
+                state_dir=root / ".hivemind",
+                socket_path=root / ".hivemind" / "socket",
+                pi_config_dir=root / ".pi-agent",
+                profiles={"default": ProfileConfig(name="default")},
+            )
+            state = _daemon_debug_state(config)
+            self.assertEqual(state["root_dir"], str(root))
+            self.assertFalse(state["socket_live"])
+            self.assertFalse(state["lock_live"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,6 +5,7 @@ import asyncio
 from pathlib import Path
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -16,12 +17,110 @@ from .tmux import toggle_sidebar_pane, write_tmux_config
 
 
 def _is_running(socket_path: Path) -> bool:
-    return socket_path.exists()
+    if not socket_path.exists():
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(0.1)
+            client.connect(str(socket_path))
+        return True
+    except OSError:
+        return False
+
+
+def _lock_payload(lock_path: Path) -> dict | None:
+    try:
+        data = json.loads(lock_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _daemon_lock_path(config) -> Path:
+    return config.daemon_lock_path
+
+
+def _daemon_lock_is_recent(lock_path: Path, grace_seconds: float = 10.0) -> bool:
+    payload = _lock_payload(lock_path)
+    if not payload:
+        return False
+    started_at = float(payload.get("started_at", 0.0) or 0.0)
+    return started_at > 0.0 and (time.time() - started_at) < grace_seconds
+
+
+def _daemon_lock_is_live(lock_path: Path) -> bool:
+    payload = _lock_payload(lock_path)
+    if not payload:
+        return False
+    pid = int(payload.get("pid", 0) or 0)
+    if _pid_is_alive(pid):
+        return True
+    return _daemon_lock_is_recent(lock_path)
+
+
+def _cleanup_stale_daemon_lock(lock_path: Path) -> None:
+    payload = _lock_payload(lock_path)
+    if not payload:
+        try:
+            lock_path.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    pid = int(payload.get("pid", 0) or 0)
+    if _pid_is_alive(pid) or _daemon_lock_is_recent(lock_path):
+        return
+    try:
+        lock_path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _write_daemon_lock(lock_path: Path) -> bool:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({"pid": os.getpid(), "started_at": time.time()}) + "\n"
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    try:
+        fd = os.open(lock_path, flags, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(payload)
+    return True
+
+
+def _daemon_debug_state(config) -> dict:
+    lock_path = _daemon_lock_path(config)
+    lock_payload = _lock_payload(lock_path)
+    return {
+        "root_dir": str(config.root_dir),
+        "state_dir": str(config.state_dir),
+        "socket_path": str(config.socket_path),
+        "socket_exists": config.socket_path.exists(),
+        "socket_live": _is_running(config.socket_path),
+        "lock_path": str(lock_path),
+        "lock_exists": lock_path.exists(),
+        "lock_live": _daemon_lock_is_live(lock_path),
+        "lock_payload": lock_payload,
+    }
 
 
 def _ensure_daemon_detached() -> None:
     config = load_config()
-    if _is_running(config.socket_path):
+    lock_path = _daemon_lock_path(config)
+    if _is_running(config.socket_path) or _daemon_lock_is_live(lock_path):
+        return
+    _cleanup_stale_daemon_lock(lock_path)
+    if not _write_daemon_lock(lock_path):
         return
     log_dir = config.state_dir
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -76,6 +175,7 @@ def build_parser() -> argparse.ArgumentParser:
     ctl_sub.add_parser("new")
     ctl_sub.add_parser("delete")
     ctl_sub.add_parser("shutdown")
+    ctl_sub.add_parser("debug")
     select = ctl_sub.add_parser("select")
     select.add_argument("index", type=int)
     prompt = ctl_sub.add_parser("prompt")
@@ -114,6 +214,10 @@ def main(argv: list[str] | None = None) -> int:
             path.parent.mkdir(parents=True, exist_ok=True)
             write_tmux_config(path)
             print(path)
+            return 0
+        if args.ctl_command == "debug":
+            config = load_config()
+            print(json.dumps(_daemon_debug_state(config), indent=2, sort_keys=True))
             return 0
 
         payload = None

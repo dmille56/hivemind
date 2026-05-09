@@ -6,6 +6,7 @@ from pathlib import Path
 import json
 import os
 import uuid
+import time
 
 from .animation import AnimationAsset, load_animation
 from .config import AppConfig, ProfileConfig
@@ -51,10 +52,18 @@ class HiveMindDaemon:
     def _tab_session_dir(self, tab_id: str) -> Path:
         return self.config.state_dir / "sessions" / tab_id
 
+    def _update_daemon_lock(self) -> None:
+        lock_path = self.config.daemon_lock_path
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({"pid": os.getpid(), "started_at": time.time()}).encode("utf-8")
+        with lock_path.open("wb") as handle:
+            handle.write(payload)
+
     async def start(self) -> None:
         self.config.state_dir.mkdir(parents=True, exist_ok=True)
         if not self.tabs:
             await self.new_tab()
+        self._update_daemon_lock()
         if self.socket_path.exists():
             self.socket_path.unlink()
         self._server = await asyncio.start_unix_server(self._handle_client, path=str(self.socket_path))
@@ -70,6 +79,8 @@ class HiveMindDaemon:
             self._server = None
         if self.socket_path.exists():
             self.socket_path.unlink()
+        if self.config.daemon_lock_path.exists():
+            self.config.daemon_lock_path.unlink()
         self.sound.stop_music()
 
     async def new_tab(self, title: str | None = None, profile: str | None = None, spawn_process: bool = True) -> Tab:

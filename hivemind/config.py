@@ -33,6 +33,10 @@ class AppConfig:
     stale_after_seconds: int = 300
     profiles: dict[str, ProfileConfig] = field(default_factory=dict)
 
+    @property
+    def daemon_lock_path(self) -> Path:
+        return self.state_dir / "daemon.lock"
+
     def profile(self, name: str | None = None) -> ProfileConfig:
         key = name or self.default_profile
         if key in self.profiles:
