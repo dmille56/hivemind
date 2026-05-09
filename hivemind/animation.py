@@ -34,8 +34,11 @@ def default_animation() -> AnimationAsset:
 def load_animation(path: Path | None) -> AnimationAsset:
     if path is None or not path.exists():
         return default_animation()
-    with path.open("r", encoding="utf-8") as handle:
-        data = json.load(handle)
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return default_animation()
     frames = [AnimationFrame(lines=list(frame["lines"]), delay_ms=int(frame.get("delay_ms", 120))) for frame in data["frames"]]
     return AnimationAsset(width=int(data.get("width", len(frames[0].lines[0]))), height=int(data.get("height", len(frames[0].lines))), frames=frames)
 

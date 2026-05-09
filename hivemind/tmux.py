@@ -33,27 +33,31 @@ def _tmux_seq(commands: list[list[str]]) -> str:
     return "sh -lc " + shlex.quote(shell)
 
 
+def _tmux_binding(command: str) -> str:
+    return command.replace('"', '\\"')
+
+
 TMUX_CONFIG = f'''
 # HiveMind tmux bindings
 # prefix + h opens the HiveMind table.
 bind-key -T prefix h switch-client -T hivemind
 
 # HiveMind table: one keystroke after prefix + h.
-bind-key -T hivemind h run-shell -b "{_tmux_seq([['ctl', 'hints'], ['tmux', 'toggle']])}"
-bind-key -T hivemind n run-shell -b "{_tmux_cmd(['ctl', 'new'])}"
-bind-key -T hivemind x run-shell -b "{_tmux_cmd(['ctl', 'delete'])}"
-bind-key -T hivemind , run-shell -b "{_tmux_cmd(['ctl', 'prev'])}"
-bind-key -T hivemind . run-shell -b "{_tmux_cmd(['ctl', 'next'])}"
-bind-key -T hivemind 1 run-shell -b "{_tmux_cmd(['ctl', 'select', '0'])}"
-bind-key -T hivemind 2 run-shell -b "{_tmux_cmd(['ctl', 'select', '1'])}"
-bind-key -T hivemind 3 run-shell -b "{_tmux_cmd(['ctl', 'select', '2'])}"
-bind-key -T hivemind 4 run-shell -b "{_tmux_cmd(['ctl', 'select', '3'])}"
-bind-key -T hivemind 5 run-shell -b "{_tmux_cmd(['ctl', 'select', '4'])}"
-bind-key -T hivemind 6 run-shell -b "{_tmux_cmd(['ctl', 'select', '5'])}"
-bind-key -T hivemind 7 run-shell -b "{_tmux_cmd(['ctl', 'select', '6'])}"
-bind-key -T hivemind 8 run-shell -b "{_tmux_cmd(['ctl', 'select', '7'])}"
-bind-key -T hivemind 9 run-shell -b "{_tmux_cmd(['ctl', 'select', '8'])}"
-bind-key -T hivemind ? run-shell -b "{_tmux_cmd(['ctl', 'hints'])}"
+bind-key -T hivemind h run-shell -b "{_tmux_binding(_tmux_seq([['ctl', 'hints'], ['tmux', 'toggle']]))}"
+bind-key -T hivemind n run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'new']))}"
+bind-key -T hivemind x run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'delete']))}"
+bind-key -T hivemind , run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'prev']))}"
+bind-key -T hivemind . run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'next']))}"
+bind-key -T hivemind 1 run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'select', '0']))}"
+bind-key -T hivemind 2 run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'select', '1']))}"
+bind-key -T hivemind 3 run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'select', '2']))}"
+bind-key -T hivemind 4 run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'select', '3']))}"
+bind-key -T hivemind 5 run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'select', '4']))}"
+bind-key -T hivemind 6 run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'select', '5']))}"
+bind-key -T hivemind 7 run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'select', '6']))}"
+bind-key -T hivemind 8 run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'select', '7']))}"
+bind-key -T hivemind 9 run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'select', '8']))}"
+bind-key -T hivemind ? run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'hints']))}"
 bind-key -T hivemind Escape switch-client -T prefix
 bind-key -T hivemind q switch-client -T prefix
 '''.strip() + "\n"
