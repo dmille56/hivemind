@@ -79,7 +79,7 @@ def toggle_sidebar_pane(width: int = 48) -> int:
                 _tmux("kill-pane", "-t", pane_id)
                 return 0
 
-    split = _tmux("split-window", "-h", "-l", str(width), "-P", "-F", "#{pane_id}", "hivemind sidebar")
+    split = _tmux("split-window", "-h", "-b", "-l", str(width), "-P", "-F", "#{pane_id}", "hivemind sidebar")
     if split.returncode != 0:
         return split.returncode
     pane_id = split.stdout.strip()

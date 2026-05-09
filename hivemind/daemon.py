@@ -228,6 +228,9 @@ class HiveMindDaemon:
                 self.hint_overlay_started_at = now_ts()
                 self.hint_overlay_until = self.hint_overlay_started_at + 8
                 return {"ok": True, "state": self.snapshot()}
+            if command == "shutdown":
+                self._should_stop.set()
+                return {"ok": True}
             if command == "next":
                 await self.next_tab()
                 return {"ok": True, "state": self.snapshot()}
@@ -245,9 +248,6 @@ class HiveMindDaemon:
                 return {"ok": True, "state": self.snapshot()}
             if command == "prompt":
                 await self.prompt(str(payload.get("message", "")))
-                return {"ok": True}
-            if command == "shutdown":
-                self._should_stop.set()
                 return {"ok": True}
             return {"ok": False, "error": f"unknown command: {command}"}
 
