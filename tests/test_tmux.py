@@ -1,0 +1,53 @@
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+import hivemind.tmux as tmux
+
+
+class TmuxTests(unittest.TestCase):
+    def test_toggle_closes_tracked_pane(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            (state_dir / "sidebar.pane").write_text("%12\n", encoding="utf-8")
+
+            def fake_tmux(*args: str) -> subprocess.CompletedProcess[str]:
+                if args[0] == "display-message":
+                    return subprocess.CompletedProcess(args, 0, stdout="%12\n", stderr="")
+                if args[0] == "kill-pane":
+                    return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+                self.fail(f"unexpected tmux call: {args}")
+
+            with mock.patch.object(tmux, "which", return_value="tmux"), mock.patch.object(tmux, "_tmux", side_effect=fake_tmux):
+                self.assertEqual(tmux.toggle_sidebar_pane(state_dir=state_dir), 0)
+
+            self.assertFalse((state_dir / "sidebar.pane").exists())
+
+    def test_toggle_opens_and_tracks_new_pane(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            split_args = {}
+
+            def fake_tmux(*args: str) -> subprocess.CompletedProcess[str]:
+                if args[0] == "list-panes":
+                    return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+                if args[0] == "split-window":
+                    split_args["args"] = args
+                    return subprocess.CompletedProcess(args, 0, stdout="%99\n", stderr="")
+                if args[0] == "select-pane":
+                    self.assertIn("HiveMind sidebar", args)
+                    return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+                self.fail(f"unexpected tmux call: {args}")
+
+            with mock.patch.object(tmux, "which", return_value="tmux"), mock.patch.object(tmux, "_tmux", side_effect=fake_tmux):
+                self.assertEqual(tmux.toggle_sidebar_pane(state_dir=state_dir), 0)
+
+            self.assertEqual((state_dir / "sidebar.pane").read_text(encoding="utf-8").strip(), "%99")
+            self.assertIn("sh -lc", split_args["args"][-1])
+            self.assertIn("sidebar", split_args["args"][-1])
+
+
+if __name__ == "__main__":
+    unittest.main()

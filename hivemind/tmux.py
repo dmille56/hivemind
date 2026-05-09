@@ -7,6 +7,7 @@ import shlex
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+SIDEBAR_PANE_TITLE = "HiveMind sidebar"
 
 
 def _tmux_cmd(args: list[str]) -> str:
@@ -19,6 +20,10 @@ def _tmux_cmd(args: list[str]) -> str:
         f'hm {arg_str}'
     )
     return "sh -lc " + shlex.quote(shell)
+
+
+def _tmux_sidebar_cmd() -> str:
+    return _tmux_cmd(["sidebar"])
 
 
 def _tmux_seq(commands: list[list[str]]) -> str:
@@ -71,22 +76,70 @@ def _tmux(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["tmux", *args], check=False, capture_output=True, text=True)
 
 
-def toggle_sidebar_pane(width: int = 48) -> int:
+def _sidebar_pane_path(state_dir: Path | None) -> Path | None:
+    if state_dir is None:
+        return None
+    return state_dir / "sidebar.pane"
+
+
+def _read_sidebar_pane_id(state_dir: Path | None) -> str | None:
+    path = _sidebar_pane_path(state_dir)
+    if path is None:
+        return None
+    try:
+        pane_id = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return pane_id or None
+
+
+def _write_sidebar_pane_id(state_dir: Path | None, pane_id: str) -> None:
+    path = _sidebar_pane_path(state_dir)
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(pane_id + "\n", encoding="utf-8")
+
+
+def _clear_sidebar_pane_id(state_dir: Path | None) -> None:
+    path = _sidebar_pane_path(state_dir)
+    if path is None:
+        return
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _pane_exists(pane_id: str) -> bool:
+    return _tmux("display-message", "-p", "-t", pane_id, "#{pane_id}").returncode == 0
+
+
+def toggle_sidebar_pane(width: int = 48, state_dir: Path | None = None) -> int:
     if which("tmux") is None:
         return 1
+
+    pane_id = _read_sidebar_pane_id(state_dir)
+    if pane_id and _pane_exists(pane_id):
+        if _tmux("kill-pane", "-t", pane_id).returncode == 0:
+            _clear_sidebar_pane_id(state_dir)
+            return 0
+        _clear_sidebar_pane_id(state_dir)
 
     panes = _tmux("list-panes", "-a", "-F", "#{pane_id} #{pane_title}")
     if panes.returncode == 0:
         for line in panes.stdout.splitlines():
-            pane_id, _, title = line.partition(" ")
-            if title.strip() == "HiveMind":
-                _tmux("kill-pane", "-t", pane_id)
+            candidate_id, _, title = line.partition(" ")
+            if title.strip() == SIDEBAR_PANE_TITLE:
+                if _tmux("kill-pane", "-t", candidate_id).returncode == 0:
+                    _clear_sidebar_pane_id(state_dir)
                 return 0
 
-    split = _tmux("split-window", "-h", "-b", "-l", str(width), "-P", "-F", "#{pane_id}", "hivemind sidebar")
+    split = _tmux("split-window", "-h", "-b", "-l", str(width), "-P", "-F", "#{pane_id}", _tmux_sidebar_cmd())
     if split.returncode != 0:
         return split.returncode
     pane_id = split.stdout.strip()
     if pane_id:
-        _tmux("select-pane", "-t", pane_id, "-T", "HiveMind")
+        _tmux("select-pane", "-t", pane_id, "-T", SIDEBAR_PANE_TITLE)
+        _write_sidebar_pane_id(state_dir, pane_id)
     return 0

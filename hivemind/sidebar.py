@@ -227,8 +227,11 @@ def run_sidebar(socket_path: Path) -> None:
                 key = stdscr.getch()
             except curses.error:
                 key = -1
-            if key in (ord("q"), 27):
+            if key == ord("q"):
                 break
+            if key == 27:
+                # Ignore bare Esc so tmux launch doesn't immediately close the pane.
+                continue
             if key in (ord("n"),):
                 _rpc(socket_path, "new")
             elif key in (ord("x"),):

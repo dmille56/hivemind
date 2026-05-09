@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import json
 import os
+import shlex
 
 from .protocol import parse_json_line
 
@@ -14,6 +15,7 @@ class PiRpcProcess:
     session_dir: Path
     cwd: Path
     env: dict[str, str] = field(default_factory=dict)
+    process_name: str = "hivemind-worker"
     process: asyncio.subprocess.Process | None = None
 
     async def start(self) -> None:
@@ -21,12 +23,12 @@ class PiRpcProcess:
         env = os.environ.copy()
         env.update(self.env)
         env.setdefault("PI_CODING_AGENT_DIR", str(self.cwd / ".pi-agent"))
-        self.process = await asyncio.create_subprocess_exec(
-            "pi",
-            "--mode",
-            "rpc",
-            "--session-dir",
-            str(self.session_dir),
+        command = "exec -a {} pi --mode rpc --session-dir {}".format(
+            shlex.quote(self.process_name),
+            shlex.quote(str(self.session_dir)),
+        )
+        self.process = await asyncio.create_subprocess_shell(
+            command,
             cwd=str(self.cwd),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,

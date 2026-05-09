@@ -5,6 +5,7 @@ import asyncio
 from pathlib import Path
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import time
 from .config import load_config
 from .daemon import daemon_main, HiveMindDaemon
 from .sidebar import run_sidebar
+from .proctitle import set_process_title
 from .tmux import toggle_sidebar_pane, write_tmux_config
 
 
@@ -125,7 +127,7 @@ def _ensure_daemon_detached() -> None:
     log_dir = config.state_dir
     log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / "daemon.log"
-    args = [sys.executable, "-m", "hivemind.cli", "daemon"]
+    args = ["bash", "-lc", f"exec -a hivemind-daemon {shlex.quote(sys.executable)} -m hivemind.cli daemon"]
     with log_path.open("ab") as log_file:
         subprocess.Popen(
             args,
@@ -196,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "daemon":
+        set_process_title("hivemind-daemon")
         config = load_config()
         if _is_running(config.socket_path):
             return 0
@@ -203,6 +206,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "sidebar":
+        set_process_title("hivemind-sidebar")
         config = load_config()
         _ensure_daemon_detached()
         run_sidebar(config.socket_path)
@@ -233,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.tmux_command == "toggle":
             config = load_config()
             _ensure_daemon_detached()
-            return toggle_sidebar_pane(config.sidebar_width)
+            return toggle_sidebar_pane(config.sidebar_width, config.state_dir)
         if args.tmux_command == "config":
             path = Path(args.path)
             path.parent.mkdir(parents=True, exist_ok=True)

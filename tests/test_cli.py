@@ -4,6 +4,7 @@ import unittest
 
 from hivemind.cli import _cleanup_stale_daemon_lock, _daemon_debug_state, _daemon_lock_is_live, _write_daemon_lock
 from hivemind.config import AppConfig, ProfileConfig
+from hivemind.proctitle import set_process_title
 
 
 class CliTests(unittest.TestCase):
@@ -30,6 +31,9 @@ class CliTests(unittest.TestCase):
             self.assertEqual(state["root_dir"], str(root))
             self.assertFalse(state["socket_live"])
             self.assertFalse(state["lock_live"])
+
+    def test_set_process_title_does_not_error(self):
+        set_process_title("hivemind-test")
 
 
 if __name__ == "__main__":

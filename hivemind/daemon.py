@@ -90,7 +90,11 @@ class HiveMindDaemon:
         tab = Tab(id=tab_id, title=title or profile_cfg.title or f"tab-{len(self.tabs) + 1}", profile=profile_name)
         self.tabs.append(tab)
         if spawn_process:
-            rpc = PiRpcProcess(session_dir=self._tab_session_dir(tab_id), cwd=self.config.root_dir)
+            rpc = PiRpcProcess(
+                session_dir=self._tab_session_dir(tab_id),
+                cwd=self.config.root_dir,
+                process_name=f"hivemind-worker:{tab_id}",
+            )
             tab.rpc = rpc
             await rpc.start()
             tab.task = asyncio.create_task(self._watch_tab(tab))
