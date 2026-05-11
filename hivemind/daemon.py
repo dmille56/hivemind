@@ -191,6 +191,8 @@ class HiveMindDaemon:
             tab.task.cancel()
             try:
                 await tab.task
+            except asyncio.CancelledError:
+                pass
             except Exception:
                 pass
         if tab.rpc is not None:
