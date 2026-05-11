@@ -230,7 +230,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.ctl_command == "prompt":
             payload = {"message": args.message}
         response = _send_command(args.ctl_command, payload)
-        print(json.dumps(response, indent=2))
+        if args.ctl_command == "state":
+            print(json.dumps(response, indent=2))
         return 0 if response.get("ok", False) else 1
 
     if args.command == "tmux":

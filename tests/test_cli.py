@@ -1,9 +1,10 @@
 from pathlib import Path
+import io
 import tempfile
 import unittest
 from unittest import mock
 
-from hivemind.cli import _cleanup_stale_daemon_lock, _daemon_debug_state, _daemon_lock_is_live, _write_daemon_lock
+from hivemind.cli import _cleanup_stale_daemon_lock, _daemon_debug_state, _daemon_lock_is_live, _write_daemon_lock, main
 from hivemind.config import AppConfig, ProfileConfig
 from hivemind.proctitle import set_process_title
 from hivemind.sidebar import _ch
@@ -44,6 +45,20 @@ class CliTests(unittest.TestCase):
     def test_sidebar_acs_byte_value_is_decoded(self):
         with mock.patch("hivemind.sidebar.curses.ACS_ULCORNER", ord("q"), create=True):
             self.assertEqual(_ch("ACS_ULCORNER", "+"), "q")
+
+    def test_ctl_new_is_silent(self):
+        with mock.patch("hivemind.cli._send_command", return_value={"ok": True, "state": {}}), mock.patch(
+            "sys.stdout", new_callable=io.StringIO
+        ) as stdout:
+            self.assertEqual(main(["ctl", "new"]), 0)
+            self.assertEqual(stdout.getvalue(), "")
+
+    def test_ctl_state_prints_json(self):
+        with mock.patch("hivemind.cli._send_command", return_value={"ok": True, "state": {}}), mock.patch(
+            "sys.stdout", new_callable=io.StringIO
+        ) as stdout:
+            self.assertEqual(main(["ctl", "state"]), 0)
+            self.assertIn('"ok": true', stdout.getvalue())
 
 
 if __name__ == "__main__":
