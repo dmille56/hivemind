@@ -59,6 +59,11 @@
             pkgs.tmux
             pkgs.nodejs_24
             pkgs.typescript
+            (pkgs.writeShellScriptBin "pi-vanilla" ''
+              #!/usr/bin/env sh
+              unset PI_CODING_AGENT_DIR
+              command pi "$@"
+            '')
           ];
 
           shellHook = ''
