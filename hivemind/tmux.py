@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 from shutil import which
 import shlex
+import os
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -188,6 +189,54 @@ def pane_exists(pane_id: str) -> bool:
         return _pane_exists(pane_id)
     except Exception:
         return False
+
+
+def pane_dead(pane_id: str) -> bool:
+    if which("tmux") is None:
+        return True
+    try:
+        res = _tmux("display-message", "-p", "-t", pane_id, "#{pane_dead}")
+        if res.returncode != 0:
+            return False
+        return (res.stdout or "").strip() == "1"
+    except Exception:
+        return False
+
+
+def pane_pid(pane_id: str) -> int | None:
+    if which("tmux") is None:
+        return None
+    try:
+        res = _tmux("display-message", "-p", "-t", pane_id, "#{pane_pid}")
+        if res.returncode != 0:
+            return None
+        pid_raw = (res.stdout or "").strip()
+        if not pid_raw:
+            return None
+        return int(pid_raw)
+    except Exception:
+        return None
+
+
+def pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def pane_is_dead(pane_id: str) -> bool:
+    # Primary: tmux dead flag.
+    if pane_dead(pane_id):
+        return True
+    # Secondary: pid liveness (covers cases where tmux hasn't flipped pane_dead yet).
+    pid = pane_pid(pane_id)
+    if pid is None:
+        return not pane_exists(pane_id)
+    return not pid_is_alive(pid)
 
 
 def toggle_sidebar_pane(width: int = 48, state_dir: Path | None = None) -> int:

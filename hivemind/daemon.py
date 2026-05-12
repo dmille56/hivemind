@@ -244,7 +244,7 @@ class HiveMindDaemon:
             await asyncio.sleep(0.5)
             if tab.pane_id is None:
                 return
-            if not tmux_utils.pane_exists(tab.pane_id):
+            if tmux_utils.pane_is_dead(tab.pane_id):
                 await self._close_dead_pane_tab(tab)
                 return
 
