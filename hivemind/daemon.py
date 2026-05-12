@@ -27,10 +27,13 @@ class Tab:
     session_file: str | None = None
     last_error: str | None = None
     last_event_at: float = field(default_factory=now_ts)
+    last_activity_at: float = field(default_factory=now_ts)
     pane_id: str | None = None
     interactive_started: bool = False
     rpc: PiRpcProcess | None = None
     task: asyncio.Task | None = None
+    session_task: asyncio.Task | None = None
+    idle_debounce_task: asyncio.Task | None = None
     pane_task: asyncio.Task | None = None
 
 
@@ -192,31 +195,12 @@ class HiveMindDaemon:
                 raise RuntimeError(f"Failed to create tmux agent pane (rc={rc})")
             tab.pane_id = pane_id
             tab.last_event_at = now_ts()
+            tab.last_activity_at = tab.last_event_at
 
             tab.interactive_started = True
 
-            # Wait briefly for the interactive pi to create its first session file.
-            # This helps the subsequent `pi --mode rpc` attach to the same session.
-            deadline = asyncio.get_running_loop().time() + 1.0
-            session_arg: str | None = None
-            while asyncio.get_running_loop().time() < deadline:
-                jsonl_files = sorted(session_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
-                if jsonl_files:
-                    session_arg = str(jsonl_files[-1])
-                    break
-                await asyncio.sleep(0.1)
-
-            rpc = PiRpcProcess(
-                session_dir=session_dir,
-                cwd=self.config.root_dir,
-                process_name=f"hivemind-worker:{tab_id}",
-                env={"PI_CODING_AGENT_DIR": str(self.config.pi_config_dir)},
-                session_arg=session_arg,
-            )
-            tab.rpc = rpc
-            await rpc.start()
-            tab.task = asyncio.create_task(self._watch_tab(tab))
-
+            tab.state = "new"
+            tab.session_task = asyncio.create_task(self._watch_session_jsonl(tab, session_dir=session_dir))
             tab.pane_task = asyncio.create_task(self._watch_pane(tab))
 
             # Ensure the newly created agent pane becomes the active interaction target.
@@ -237,6 +221,126 @@ class HiveMindDaemon:
             tab.last_error = str(exc)
             tab.last_event_at = now_ts()
             await self._broadcast_state()
+
+    def _schedule_idle_debounce(self, tab: Tab, scheduled_at: float) -> None:
+        if tab.idle_debounce_task is not None and not tab.idle_debounce_task.done():
+            tab.idle_debounce_task.cancel()
+
+        async def _debounce() -> None:
+            try:
+                await asyncio.sleep(2.5)
+                if tab.state == "busy" and tab.last_event_at == scheduled_at:
+                    tab.state = "idle"
+                    tab.last_event_at = now_ts()
+                    await self._broadcast_state()
+            except asyncio.CancelledError:
+                pass
+
+        tab.idle_debounce_task = asyncio.create_task(_debounce())
+
+    def _apply_session_jsonl_entry(self, tab: Tab, entry: dict) -> bool:
+        """Update tab state based on a single session JSONL entry.
+
+        Interactive PI writes conversation entries to the session JSONL.
+        We treat any newly written assistant/tool entries as "busy".
+        """
+        entry_type = entry.get("type")
+
+        if entry_type == "session":
+            tab.session_id = entry.get("id") or tab.session_id
+            if tab.state == "new":
+                tab.state = "idle"
+            return True
+
+        if entry_type == "message":
+            msg = entry.get("message") or {}
+            role = msg.get("role")
+
+            if role in {"assistant", "toolResult"}:
+                tab.state = "busy"
+                tab.last_event_at = now_ts()
+                tab.last_activity_at = tab.last_event_at
+                self._schedule_idle_debounce(tab, tab.last_event_at)
+                return True
+
+            if role == "user":
+                tab.state = "idle"
+                tab.last_event_at = now_ts()
+                return True
+
+        if entry_type == "compaction":
+            tab.state = "busy"
+            tab.last_event_at = now_ts()
+            tab.last_activity_at = tab.last_event_at
+            self._schedule_idle_debounce(tab, tab.last_event_at)
+            return True
+
+        return False
+
+    async def _watch_session_jsonl(self, tab: Tab, session_dir: Path) -> None:
+        current_path: Path | None = None
+        pos: int = 0
+
+        while not self._should_stop.is_set():
+            if tab.pane_id is None:
+                return
+
+            jsonl_files = sorted(session_dir.glob("**/*.jsonl"), key=lambda p: p.stat().st_mtime)
+            latest = jsonl_files[-1] if jsonl_files else None
+            if latest is None:
+                await asyncio.sleep(0.25)
+                continue
+
+            if current_path is None or latest != current_path:
+                current_path = latest
+                pos = 0
+                tab.session_file = str(current_path)
+                # Initial load: apply existing entries so we don't remain "new".
+                with current_path.open("r", encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            entry = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        self._apply_session_jsonl_entry(tab, entry)
+                    pos = f.tell()
+                await self._broadcast_state()
+                await asyncio.sleep(0.05)
+                continue
+
+            try:
+                size = current_path.stat().st_size
+            except OSError:
+                current_path = None
+                pos = 0
+                await asyncio.sleep(0.25)
+                continue
+
+            if size <= pos:
+                await asyncio.sleep(0.15)
+                continue
+
+            with current_path.open("r", encoding="utf-8", errors="replace") as f:
+                f.seek(pos)
+                while True:
+                    line = f.readline()
+                    if not line:
+                        break
+                    pos = f.tell()
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    self._apply_session_jsonl_entry(tab, entry)
+            await self._broadcast_state()
+
+            await asyncio.sleep(0.05)
 
     async def _watch_pane(self, tab: Tab) -> None:
         # When the interactive pi pane is killed manually, close the tab immediately.
@@ -288,7 +392,10 @@ class HiveMindDaemon:
         if event_type == "session":
             tab.session_id = event.get("id")
             tab.session_file = event.get("sessionFile")
-            tab.state = "idle"
+            # Pi can emit a (re)session event more than once.
+            # Treat it as initialization unless the tab is already actively running.
+            if tab.state in {"new", "idle", "stale"}:
+                tab.state = "idle"
         elif event_type == "agent_start":
             tab.state = "busy"
         elif event_type in {"tool_execution_start", "tool_execution_update", "tool_execution_end"}:
@@ -343,7 +450,6 @@ class HiveMindDaemon:
         self.active_index = index % len(self.tabs)
         active = self.active_tab()
         active.last_event_at = now_ts()
-        active.state = "idle"
         self._apply_profile_audio(active, "select")
         await self._sync_music()
         if active.pane_id is not None:
@@ -370,7 +476,6 @@ class HiveMindDaemon:
         self.active_index = min(index, len(self.tabs) - 1)
         active = self.active_tab()
         active.last_event_at = now_ts()
-        active.state = "idle"
         self._apply_profile_audio(active, "select")
         await self._sync_music()
         if active.pane_id is not None:
@@ -386,6 +491,19 @@ class HiveMindDaemon:
                 pass
             except Exception:
                 pass
+
+        if tab.session_task is not None:
+            tab.session_task.cancel()
+            try:
+                await tab.session_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+
+        if tab.idle_debounce_task is not None:
+            tab.idle_debounce_task.cancel()
+            tab.idle_debounce_task = None
 
         if tab.rpc is not None:
             await tab.rpc.close()

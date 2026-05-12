@@ -41,20 +41,6 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
 
             session_root = config.state_dir / "sessions"
 
-            class FakeRpc:
-                def __init__(self, *args, **kwargs):
-                    pass
-
-                async def start(self):
-                    return None
-
-                async def events(self):
-                    if False:
-                        yield {}
-
-                async def close(self):
-                    return None
-
             def fake_split_agent_pane(*args, **kwargs):
                 # The daemon will create the session dir before calling split.
                 # Create a dummy jsonl file so the daemon doesn't wait.
@@ -65,16 +51,13 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
                 return 0, "%%1"
 
             with patch(
-                "hivemind.daemon.PiRpcProcess",
-                side_effect=lambda *args, **kwargs: FakeRpc(),
-            ) as rpc_ctor, patch(
                 "hivemind.daemon.tmux_utils.split_agent_pane",
                 side_effect=fake_split_agent_pane,
             ) as split, patch(
                 "hivemind.daemon.tmux_utils.select_pane",
                 return_value=0,
             ), patch(
-                "hivemind.daemon.HiveMindDaemon._watch_tab",
+                "hivemind.daemon.HiveMindDaemon._watch_session_jsonl",
                 new=AsyncMock(return_value=None),
             ), patch(
                 "hivemind.daemon.HiveMindDaemon._watch_pane",
@@ -83,7 +66,6 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
                 tab = await daemon.new_tab(anchor_pane_id="%anchor")
                 self.assertEqual(tab.pane_id, "%%1")
                 self.assertEqual(split.call_args.kwargs.get("from_pane_id"), "%anchor")
-                self.assertTrue(rpc_ctor.called)
 
     async def test_snapshot_includes_tab_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,6 +85,56 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(tab_state["model"], "gpt-5.4-nano")
             self.assertEqual(tab_state["provider"], "openai")
             self.assertEqual(tab_state["session_name"], "foo.jsonl")
+
+    async def test_select_tab_does_not_override_active_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = AppConfig(
+                root_dir=root,
+                state_dir=root / ".hivemind",
+                socket_path=root / ".hivemind" / "socket",
+                pi_config_dir=root / ".pi-agent",
+                profiles={"default": ProfileConfig(name="default")},
+            )
+            daemon = HiveMindDaemon(config)
+
+            tab0 = await daemon.new_tab(spawn_process=False, title="t0")
+            tab1 = await daemon.new_tab(spawn_process=False, title="t1")
+
+            tab0.state = "busy"
+            self.assertEqual(daemon.active_index, 1)
+
+            # Selecting the busy tab should not force it back to idle.
+            await daemon.select_tab(0)
+            self.assertEqual(daemon.tabs[0].state, "busy")
+
+    async def test_session_entry_does_not_clobber_busy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = AppConfig(
+                root_dir=root,
+                state_dir=root / ".hivemind",
+                socket_path=root / ".hivemind" / "socket",
+                pi_config_dir=root / ".pi-agent",
+                profiles={"default": ProfileConfig(name="default")},
+            )
+            daemon = HiveMindDaemon(config)
+            tab = await daemon.new_tab(spawn_process=False, title="t0")
+
+            tab.state = "busy"
+
+            daemon._apply_session_jsonl_entry(
+                tab,
+                {
+                    "type": "session",
+                    "id": "sess-1",
+                    "version": 3,
+                    "timestamp": "2024-12-03T14:00:00.000Z",
+                    "cwd": "/tmp/project",
+                },
+            )
+
+            self.assertEqual(tab.state, "busy")
 
 
 if __name__ == "__main__":
