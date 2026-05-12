@@ -74,6 +74,7 @@ class TabSnapshot:
     provider: str | None
     state: str
     last_event_at: float
+    pane_id: str | None = None
     session_name: str | None = None
     session_id: str | None = None
     session_file: str | None = None

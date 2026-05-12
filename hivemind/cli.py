@@ -234,6 +234,10 @@ def main(argv: list[str] | None = None) -> int:
             payload = {"index": args.index}
         elif args.ctl_command == "prompt":
             payload = {"message": args.message}
+        elif args.ctl_command == "new":
+            anchor = os.environ.get("HM_TMUX_ANCHOR_PANE_ID")
+            if anchor:
+                payload = {"anchor_pane_id": anchor}
         response = _send_command(args.ctl_command, payload)
         if args.ctl_command == "state":
             print(json.dumps(response, indent=2))

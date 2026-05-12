@@ -7,12 +7,14 @@ import json
 import os
 import uuid
 import time
+import shlex
 
 from .animation import AnimationAsset, load_animation
 from .config import AppConfig, ProfileConfig
-from .pi_rpc import PiRpcProcess
 from .protocol import TabSnapshot, indicator_for_state, now_ts
+from .pi_rpc import PiRpcProcess
 from .sound import SoundManager
+from . import tmux as tmux_utils
 
 
 @dataclass
@@ -25,8 +27,11 @@ class Tab:
     session_file: str | None = None
     last_error: str | None = None
     last_event_at: float = field(default_factory=now_ts)
+    pane_id: str | None = None
+    interactive_started: bool = False
     rpc: PiRpcProcess | None = None
     task: asyncio.Task | None = None
+    pane_task: asyncio.Task | None = None
 
 
 class HiveMindDaemon:
@@ -43,8 +48,10 @@ class HiveMindDaemon:
         self._server: asyncio.AbstractServer | None = None
         self._lock = asyncio.Lock()
         self._should_stop = asyncio.Event()
-        self._client_tasks: set[asyncio.Task] = set()
         self._watchers: set[asyncio.StreamWriter] = set()
+        # Pane id to use as the split target for newly created tab panes.
+        # Set on first `new` tab request coming from tmux/terminal context.
+        self.agents_anchor_pane_id: str | None = None
 
     @property
     def socket_path(self) -> Path:
@@ -97,6 +104,7 @@ class HiveMindDaemon:
             profile=tab.profile,
             model=profile.model,
             provider=profile.provider,
+            pane_id=tab.pane_id,
             state=self._effective_state(tab),
             last_event_at=tab.last_event_at,
             session_name=session_name,
@@ -136,21 +144,83 @@ class HiveMindDaemon:
             self.config.daemon_lock_path.unlink()
         self.sound.stop_music()
 
-    async def new_tab(self, title: str | None = None, profile: str | None = None, spawn_process: bool = True) -> Tab:
+    async def new_tab(
+        self,
+        title: str | None = None,
+        profile: str | None = None,
+        spawn_process: bool = True,
+        anchor_pane_id: str | None = None,
+    ) -> Tab:
         tab_id = uuid.uuid4().hex[:8]
         profile_name = profile or self.config.default_profile
         profile_cfg = self.config.profile(profile_name)
         tab = Tab(id=tab_id, title=title or profile_cfg.title or f"tab-{len(self.tabs) + 1}", profile=profile_name)
         self.tabs.append(tab)
         if spawn_process:
+            anchor = anchor_pane_id or self.agents_anchor_pane_id or tmux_utils.current_pane_id()
+            if anchor:
+                self.agents_anchor_pane_id = anchor
+            if not self.agents_anchor_pane_id:
+                raise RuntimeError("Missing tmux anchor pane id for new tab")
+
+            session_dir = self._tab_session_dir(tab_id)
+            session_dir.mkdir(parents=True, exist_ok=True)
+
+            profile_cfg = self._profile_for_tab(tab)
+            pi_argv: list[str] = [
+                "pi",
+                "--session-dir",
+                str(session_dir),
+            ]
+            if profile_cfg.provider:
+                pi_argv.extend(["--provider", str(profile_cfg.provider)])
+            if profile_cfg.model:
+                pi_argv.extend(["--model", str(profile_cfg.model)])
+
+            shell_cmd = "exec env PI_CODING_AGENT_DIR={} {}".format(
+                shlex.quote(str(self.config.pi_config_dir)),
+                " ".join(shlex.quote(a) for a in pi_argv),
+            )
+
+            rc, pane_id = tmux_utils.split_agent_pane(
+                from_pane_id=self.agents_anchor_pane_id,
+                title=tab.title,
+                command=["bash", "-lc", shell_cmd],
+                cwd=str(self.config.root_dir),
+            )
+            if rc != 0 or not pane_id:
+                raise RuntimeError(f"Failed to create tmux agent pane (rc={rc})")
+            tab.pane_id = pane_id
+            tab.last_event_at = now_ts()
+
+            tab.interactive_started = True
+
+            # Wait briefly for the interactive pi to create its first session file.
+            # This helps the subsequent `pi --mode rpc` attach to the same session.
+            deadline = asyncio.get_running_loop().time() + 1.0
+            session_arg: str | None = None
+            while asyncio.get_running_loop().time() < deadline:
+                jsonl_files = sorted(session_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
+                if jsonl_files:
+                    session_arg = str(jsonl_files[-1])
+                    break
+                await asyncio.sleep(0.1)
+
             rpc = PiRpcProcess(
-                session_dir=self._tab_session_dir(tab_id),
+                session_dir=session_dir,
                 cwd=self.config.root_dir,
                 process_name=f"hivemind-worker:{tab_id}",
+                env={"PI_CODING_AGENT_DIR": str(self.config.pi_config_dir)},
+                session_arg=session_arg,
             )
             tab.rpc = rpc
             await rpc.start()
             tab.task = asyncio.create_task(self._watch_tab(tab))
+
+            tab.pane_task = asyncio.create_task(self._watch_pane(tab))
+
+            # Ensure the newly created agent pane becomes the active interaction target.
+            tmux_utils.select_pane(pane_id)
         self.active_index = len(self.tabs) - 1
         self._apply_profile_audio(tab, "create")
         await self._sync_music()
@@ -167,6 +237,50 @@ class HiveMindDaemon:
             tab.last_error = str(exc)
             tab.last_event_at = now_ts()
             await self._broadcast_state()
+
+    async def _watch_pane(self, tab: Tab) -> None:
+        # When the interactive pi pane is killed manually, close the tab immediately.
+        while not self._should_stop.is_set():
+            await asyncio.sleep(0.5)
+            if tab.pane_id is None:
+                return
+            if not tmux_utils.pane_exists(tab.pane_id):
+                await self._close_dead_pane_tab(tab)
+                return
+
+    async def _close_dead_pane_tab(self, tab: Tab) -> None:
+        # Remove tab from sidebar state.
+        async with self._lock:
+            if tab not in self.tabs:
+                return
+            idx = self.tabs.index(tab)
+            self.tabs.pop(idx)
+
+            # Adjust active index.
+            if not self.tabs:
+                need_new_tab = True
+            else:
+                need_new_tab = False
+                if idx < self.active_index:
+                    self.active_index -= 1
+                if self.active_index >= len(self.tabs):
+                    self.active_index = len(self.tabs) - 1
+
+        # Stop tab processes outside the lock.
+        self._apply_profile_audio(tab, "delete")
+        tab.pane_id = None
+        tab.pane_task = None
+        await self._stop_tab(tab)
+
+        if need_new_tab:
+            await self.new_tab(anchor_pane_id=self.agents_anchor_pane_id)
+        else:
+            active = self.active_tab() if self.tabs else None
+            if active and active.pane_id is not None:
+                tmux_utils.select_pane(active.pane_id)
+            await self._sync_music()
+
+        await self._broadcast_state()
 
     async def _handle_event(self, tab: Tab, event: dict) -> None:
         tab.last_event_at = now_ts()
@@ -195,6 +309,8 @@ class HiveMindDaemon:
             tab.state = "idle"
         await self._broadcast_state()
 
+    # No-op: interactive pi is started immediately when the pane is created.
+
     def _apply_profile_audio(self, tab: Tab, action: str) -> None:
         profile = self.config.profile(tab.profile)
         if not profile.sounds_enabled:
@@ -212,9 +328,11 @@ class HiveMindDaemon:
 
     async def prompt(self, text: str) -> None:
         tab = self.active_tab()
-        if tab.rpc is None:
+        if tab.pane_id is None:
             return
-        await tab.rpc.send({"type": "prompt", "message": text})
+        tmux_utils.send_keys(tab.pane_id, text)
+        tab.last_event_at = now_ts()
+        await self._broadcast_state()
 
     def active_tab(self) -> Tab:
         return self.tabs[self.active_index]
@@ -223,8 +341,13 @@ class HiveMindDaemon:
         if not self.tabs:
             return
         self.active_index = index % len(self.tabs)
-        self._apply_profile_audio(self.active_tab(), "select")
+        active = self.active_tab()
+        active.last_event_at = now_ts()
+        active.state = "idle"
+        self._apply_profile_audio(active, "select")
         await self._sync_music()
+        if active.pane_id is not None:
+            tmux_utils.select_pane(active.pane_id)
         await self._broadcast_state()
 
     async def next_tab(self) -> None:
@@ -242,11 +365,16 @@ class HiveMindDaemon:
         await self._stop_tab(tab)
         self._apply_profile_audio(tab, "delete")
         if not self.tabs:
-            await self.new_tab()
+            await self.new_tab(anchor_pane_id=self.agents_anchor_pane_id)
             return
         self.active_index = min(index, len(self.tabs) - 1)
-        self._apply_profile_audio(self.active_tab(), "select")
+        active = self.active_tab()
+        active.last_event_at = now_ts()
+        active.state = "idle"
+        self._apply_profile_audio(active, "select")
         await self._sync_music()
+        if active.pane_id is not None:
+            tmux_utils.select_pane(active.pane_id)
         await self._broadcast_state()
 
     async def _stop_tab(self, tab: Tab) -> None:
@@ -258,8 +386,25 @@ class HiveMindDaemon:
                 pass
             except Exception:
                 pass
+
         if tab.rpc is not None:
             await tab.rpc.close()
+            tab.rpc = None
+
+        if tab.pane_task is not None:
+            current = asyncio.current_task()
+            if tab.pane_task is not current:
+                tab.pane_task.cancel()
+                try:
+                    await tab.pane_task
+                except asyncio.CancelledError:
+                    pass
+            tab.pane_task = None
+
+        if tab.pane_id is not None:
+            tmux_utils.kill_pane(tab.pane_id)
+            tab.pane_id = None
+        tab.interactive_started = False
 
     async def toggle_sidebar(self) -> None:
         self.sidebar_visible = not self.sidebar_visible
@@ -335,7 +480,11 @@ class HiveMindDaemon:
                 await self.select_tab(int(payload.get("index", 0)))
                 return {"ok": True, "state": self.snapshot()}
             if command == "new":
-                await self.new_tab(payload.get("title"), payload.get("profile"))
+                await self.new_tab(
+                    payload.get("title"),
+                    payload.get("profile"),
+                    anchor_pane_id=payload.get("anchor_pane_id"),
+                )
                 return {"ok": True, "state": self.snapshot()}
             if command == "delete":
                 await self.delete_tab(payload.get("index"))

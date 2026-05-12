@@ -17,7 +17,8 @@ def _tmux_cmd(args: list[str]) -> str:
         f'hm() {{ '
         f'if command -v hivemind >/dev/null 2>&1; then hivemind "$@"; '
         f'else nix run {repo} -- "$@"; fi; }}; '
-        f'hm {arg_str}'
+        # tmux will expand #{pane_id} at runtime.
+        f'HM_TMUX_ANCHOR_PANE_ID=#{{pane_id}} hm {arg_str}'
     )
     return "sh -lc " + shlex.quote(shell)
 
@@ -33,7 +34,8 @@ def _tmux_seq(commands: list[list[str]]) -> str:
         f'hm() {{ '
         f'if command -v hivemind >/dev/null 2>&1; then hivemind "$@"; '
         f'else nix run {repo} -- "$@"; fi; }}; '
-        f'{arg_calls}'
+        # tmux will expand #{pane_id} at runtime.
+        f'HM_TMUX_ANCHOR_PANE_ID=#{{pane_id}} {arg_calls}'
     )
     return "sh -lc " + shlex.quote(shell)
 
@@ -79,6 +81,67 @@ def _tmux(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["tmux", *args], check=False, capture_output=True, text=True)
 
 
+def _tmux_pane_id() -> str | None:
+    # Query the pane id of the currently running tmux client.
+    # Useful when HiveMind is invoked from inside a pane (e.g. the sidebar).
+    res = _tmux("display-message", "-p", "#{pane_id}")
+    if res.returncode != 0:
+        return None
+    pane_id = (res.stdout or "").strip()
+    return pane_id or None
+
+
+def current_pane_id() -> str | None:
+    if which("tmux") is None:
+        return None
+    try:
+        return _tmux_pane_id()
+    except Exception:
+        return None
+
+
+def select_pane(pane_id: str) -> int:
+    if which("tmux") is None:
+        return 1
+    return _tmux("select-pane", "-t", pane_id).returncode
+
+
+def kill_pane(pane_id: str) -> int:
+    if which("tmux") is None:
+        return 1
+    return _tmux("kill-pane", "-t", pane_id).returncode
+
+
+def send_keys(pane_id: str, text: str) -> int:
+    if which("tmux") is None:
+        return 1
+    # Send the text as a single argument, then press Enter.
+    safe = (text or "").replace("\n", " ")
+    return _tmux("send-keys", "-t", pane_id, "--", safe, "C-m").returncode
+
+
+def split_agent_pane(
+    from_pane_id: str,
+    title: str,
+    command: list[str],
+    cwd: str | None = None,
+) -> tuple[int, str | None]:
+    if which("tmux") is None:
+        return 1, None
+
+    args: list[str] = ["split-window", "-v", "-b", "-P", "-F", "#{pane_id}", "-t", from_pane_id]
+    if cwd is not None:
+        args.extend(["-c", cwd])
+    args.extend(command)
+    res = _tmux(*args)
+    if res.returncode != 0:
+        return res.returncode, None
+    pane_id = (res.stdout or "").strip() or None
+    if pane_id:
+        _tmux("select-pane", "-t", pane_id, "-T", title)
+    return 0, pane_id
+
+
 def _sidebar_pane_path(state_dir: Path | None) -> Path | None:
     if state_dir is None:
         return None
@@ -116,6 +179,15 @@ def _clear_sidebar_pane_id(state_dir: Path | None) -> None:
 
 def _pane_exists(pane_id: str) -> bool:
     return _tmux("display-message", "-p", "-t", pane_id, "#{pane_id}").returncode == 0
+
+
+def pane_exists(pane_id: str) -> bool:
+    if which("tmux") is None:
+        return False
+    try:
+        return _pane_exists(pane_id)
+    except Exception:
+        return False
 
 
 def toggle_sidebar_pane(width: int = 48, state_dir: Path | None = None) -> int:

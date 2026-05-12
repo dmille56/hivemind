@@ -16,6 +16,8 @@ class PiRpcProcess:
     cwd: Path
     env: dict[str, str] = field(default_factory=dict)
     process_name: str = "hivemind-worker"
+    pi_binary: str = "pi"
+    session_arg: str | None = None
     process: asyncio.subprocess.Process | None = None
 
     async def start(self) -> None:
@@ -23,10 +25,13 @@ class PiRpcProcess:
         env = os.environ.copy()
         env.update(self.env)
         env.setdefault("PI_CODING_AGENT_DIR", str(self.cwd / ".pi-agent"))
-        command = "exec -a {} pi --mode rpc --session-dir {}".format(
+        command = "exec -a {} {} --mode rpc --session-dir {}".format(
             shlex.quote(self.process_name),
+            shlex.quote(self.pi_binary),
             shlex.quote(str(self.session_dir)),
         )
+        if self.session_arg:
+            command += " --session {}".format(shlex.quote(self.session_arg))
         self.process = await asyncio.create_subprocess_shell(
             command,
             cwd=str(self.cwd),

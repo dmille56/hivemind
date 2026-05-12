@@ -8,6 +8,7 @@ from pathlib import Path
 import threading
 
 from .protocol import format_relative_time, indicator_for_state, truncate
+from .tmux import current_pane_id
 
 
 def _ch(name: str, fallback: str) -> str:
@@ -164,6 +165,7 @@ def _render(stdscr, state: dict, animation_index: int, footer_status: str) -> No
         tab = tabs[min(active_index, len(tabs) - 1)]
         model = tab.get("model") or "-"
         provider = tab.get("provider") or "-"
+        pane_id = tab.get("pane_id") or "-"
         session_name = tab.get("session_name") or tab.get("session_id") or "-"
         audio_bits = []
         if state.get("audio_muted"):
@@ -175,6 +177,7 @@ def _render(stdscr, state: dict, animation_index: int, footer_status: str) -> No
             f"Profile: {tab['profile']}",
             f"Model: {model} ({provider})",
             f"State: {tab['state']}",
+            f"Pane: {pane_id}",
             f"Session: {session_name}",
             f"Last event: {format_relative_time(float(tab.get('last_event_at', time.time()) or time.time()))}",
             f"Audio: {audio_state}",
@@ -330,6 +333,11 @@ def run_sidebar(socket_path: Path) -> None:
             key_name, command, payload, ignore = _sidebar_key_action(key)
             if ignore:
                 continue
+            if command == "new":
+                payload = payload or {}
+                anchor = current_pane_id()
+                if anchor:
+                    payload["anchor_pane_id"] = anchor
             if command is not None:
                 _, footer_status = _rpc_status(socket_path, command, payload)
             elif key != -1:
