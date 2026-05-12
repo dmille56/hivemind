@@ -133,8 +133,6 @@ class HiveMindDaemon:
 
     async def start(self) -> None:
         self.config.state_dir.mkdir(parents=True, exist_ok=True)
-        if not self.tabs:
-            await self.new_tab()
         self._update_daemon_lock()
         if self.socket_path.exists():
             self.socket_path.unlink()
@@ -441,15 +439,15 @@ class HiveMindDaemon:
                 + str(len(self.tabs))
             )
 
-            # Adjust active index.
-            if not self.tabs:
-                need_new_tab = True
-            else:
-                need_new_tab = False
-                if idx < self.active_index:
-                    self.active_index -= 1
-                if self.active_index >= len(self.tabs):
-                    self.active_index = len(self.tabs) - 1
+        # Adjust active index.
+        if not self.tabs:
+            need_new_tab = True
+        else:
+            need_new_tab = False
+            if idx < self.active_index:
+                self.active_index -= 1
+            if self.active_index >= len(self.tabs):
+                self.active_index = len(self.tabs) - 1
 
         # Stop tab processes outside the lock.
         self._apply_profile_audio(tab, "delete")
@@ -458,21 +456,15 @@ class HiveMindDaemon:
         await self._stop_tab(tab)
 
         if need_new_tab:
-            try:
-                _dlog("_close_dead_pane_tab creating replacement tab (anchor=" + str(self.agents_anchor_pane_id) + ")")
-                await self.new_tab(anchor_pane_id=self.agents_anchor_pane_id)
-            except Exception:
-                # If we can't create a replacement pane, don't crash the daemon.
-                # Broadcast the current state so the sidebar doesn't get stuck.
-                _dlog("_close_dead_pane_tab replacement failed tab_id=" + tab.id)
-                await self._broadcast_state()
-                return
-        else:
-            active = self.active_tab() if self.tabs else None
-            if active and active.pane_id is not None:
-                tmux_utils.select_pane(active.pane_id)
+            # If there are no remaining tabs, stay empty.
             await self._sync_music()
+            await self._broadcast_state()
+            return
 
+        active = self.active_tab() if self.tabs else None
+        if active and active.pane_id is not None:
+            tmux_utils.select_pane(active.pane_id)
+        await self._sync_music()
         await self._broadcast_state()
 
     async def _handle_event(self, tab: Tab, event: dict) -> None:
@@ -560,7 +552,8 @@ class HiveMindDaemon:
         await self._stop_tab(tab)
         self._apply_profile_audio(tab, "delete")
         if not self.tabs:
-            await self.new_tab(anchor_pane_id=self.agents_anchor_pane_id)
+            await self._sync_music()
+            await self._broadcast_state()
             return
         self.active_index = min(index, len(self.tabs) - 1)
         active = self.active_tab()
