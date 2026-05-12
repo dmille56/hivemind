@@ -47,6 +47,25 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
                 command = create_shell.call_args.args[0]
                 self.assertIn("exec -a hivemind-worker:", command)
 
+    async def test_snapshot_includes_tab_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = AppConfig(
+                root_dir=root,
+                state_dir=root / ".hivemind",
+                socket_path=root / ".hivemind" / "socket",
+                pi_config_dir=root / ".pi-agent",
+                profiles={"default": ProfileConfig(name="default", model="gpt-5.4-nano", provider="openai")},
+            )
+            daemon = HiveMindDaemon(config)
+            tab = await daemon.new_tab(spawn_process=False)
+            tab.session_file = "/tmp/session/foo.jsonl"
+            snapshot = daemon.snapshot()
+            tab_state = snapshot["tabs"][0]
+            self.assertEqual(tab_state["model"], "gpt-5.4-nano")
+            self.assertEqual(tab_state["provider"], "openai")
+            self.assertEqual(tab_state["session_name"], "foo.jsonl")
+
 
 if __name__ == "__main__":
     unittest.main()

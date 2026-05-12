@@ -40,14 +40,28 @@ class SoundManager:
     def __init__(self) -> None:
         self.backend = AudioBackend.detect()
         self.music_process: subprocess.Popen[str] | None = None
+        self.muted = False
+
+    @property
+    def music_active(self) -> bool:
+        return self.music_process is not None and self.music_process.poll() is None
+
+    def set_muted(self, muted: bool) -> None:
+        self.muted = muted
+        if muted:
+            self.stop_music()
+
+    def toggle_muted(self) -> bool:
+        self.set_muted(not self.muted)
+        return self.muted
 
     def play_sound(self, path: Path | None) -> None:
-        if path is None:
+        if path is None or self.muted:
             return
         self.backend.play(path, loop=False)
 
     def start_music(self, path: Path | None) -> None:
-        if path is None or not path.exists() or self.backend.player is None:
+        if path is None or not path.exists() or self.backend.player is None or self.muted:
             return
         self.stop_music()
         if self.backend.player == "mpv":

@@ -44,6 +44,7 @@ class HiveMindDaemon:
         self._lock = asyncio.Lock()
         self._should_stop = asyncio.Event()
         self._client_tasks: set[asyncio.Task] = set()
+        self._watchers: set[asyncio.StreamWriter] = set()
 
     @property
     def socket_path(self) -> Path:
@@ -58,6 +59,51 @@ class HiveMindDaemon:
         payload = json.dumps({"pid": os.getpid(), "started_at": time.time()}).encode("utf-8")
         with lock_path.open("wb") as handle:
             handle.write(payload)
+
+    def _profile_for_tab(self, tab: Tab) -> ProfileConfig:
+        return self.config.profile(tab.profile)
+
+    def _tab_music_path(self, tab: Tab) -> Path | None:
+        return self._profile_for_tab(tab).music_path
+
+    async def _broadcast_state(self) -> None:
+        if not self._watchers:
+            return
+        message = (json.dumps({"event": "state", "state": self.snapshot()}) + "\n").encode("utf-8")
+        dead: set[asyncio.StreamWriter] = set()
+        for writer in list(self._watchers):
+            try:
+                writer.write(message)
+                await writer.drain()
+            except Exception:
+                dead.add(writer)
+        self._watchers.difference_update(dead)
+
+    async def _sync_music(self) -> None:
+        if not self.config.music_enabled:
+            self.sound.stop_music()
+            return
+        if not self.tabs:
+            self.sound.stop_music()
+            return
+        self.sound.start_music(self._tab_music_path(self.active_tab()))
+
+    def _tab_snapshot(self, tab: Tab) -> TabSnapshot:
+        profile = self._profile_for_tab(tab)
+        session_name = Path(tab.session_file).name if tab.session_file else tab.session_id
+        return TabSnapshot(
+            id=tab.id,
+            title=tab.title,
+            profile=tab.profile,
+            model=profile.model,
+            provider=profile.provider,
+            state=self._effective_state(tab),
+            last_event_at=tab.last_event_at,
+            session_name=session_name,
+            session_id=tab.session_id,
+            session_file=tab.session_file,
+            last_error=tab.last_error,
+        )
 
     async def start(self) -> None:
         self.config.state_dir.mkdir(parents=True, exist_ok=True)
@@ -77,6 +123,13 @@ class HiveMindDaemon:
             self._server.close()
             await self._server.wait_closed()
             self._server = None
+        for writer in list(self._watchers):
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+        self._watchers.clear()
         if self.socket_path.exists():
             self.socket_path.unlink()
         if self.config.daemon_lock_path.exists():
@@ -100,6 +153,8 @@ class HiveMindDaemon:
             tab.task = asyncio.create_task(self._watch_tab(tab))
         self.active_index = len(self.tabs) - 1
         self._apply_profile_audio(tab, "create")
+        await self._sync_music()
+        await self._broadcast_state()
         return tab
 
     async def _watch_tab(self, tab: Tab) -> None:
@@ -111,6 +166,7 @@ class HiveMindDaemon:
             tab.state = "error"
             tab.last_error = str(exc)
             tab.last_event_at = now_ts()
+            await self._broadcast_state()
 
     async def _handle_event(self, tab: Tab, event: dict) -> None:
         tab.last_event_at = now_ts()
@@ -137,12 +193,15 @@ class HiveMindDaemon:
             tab.state = "busy"
         elif event_type == "compaction_end":
             tab.state = "idle"
+        await self._broadcast_state()
 
     def _apply_profile_audio(self, tab: Tab, action: str) -> None:
         profile = self.config.profile(tab.profile)
+        if not profile.sounds_enabled:
+            return
         if action == "create":
             self.sound.play_sound(profile.create_sound)
-            if profile.music_path:
+            if self.config.music_enabled and profile.music_path:
                 self.sound.start_music(profile.music_path)
         elif action == "select":
             self.sound.play_sound(profile.select_sound)
@@ -165,6 +224,8 @@ class HiveMindDaemon:
             return
         self.active_index = index % len(self.tabs)
         self._apply_profile_audio(self.active_tab(), "select")
+        await self._sync_music()
+        await self._broadcast_state()
 
     async def next_tab(self) -> None:
         await self.select_tab(self.active_index + 1)
@@ -185,6 +246,8 @@ class HiveMindDaemon:
             return
         self.active_index = min(index, len(self.tabs) - 1)
         self._apply_profile_audio(self.active_tab(), "select")
+        await self._sync_music()
+        await self._broadcast_state()
 
     async def _stop_tab(self, tab: Tab) -> None:
         if tab.task is not None:
@@ -200,19 +263,28 @@ class HiveMindDaemon:
 
     async def toggle_sidebar(self) -> None:
         self.sidebar_visible = not self.sidebar_visible
+        await self._broadcast_state()
+
+    async def toggle_music(self) -> None:
+        if not self.config.music_enabled:
+            return
+        if self.sound.music_active:
+            self.sound.stop_music()
+        else:
+            await self._sync_music()
+        await self._broadcast_state()
+
+    async def stop_music(self) -> None:
+        self.sound.stop_music()
+        await self._broadcast_state()
+
+    async def set_muted(self, muted: bool) -> None:
+        self.sound.set_muted(muted)
+        await self._broadcast_state()
 
     def snapshot(self) -> dict:
         tabs = [
-            TabSnapshot(
-                id=tab.id,
-                title=tab.title,
-                profile=tab.profile,
-                state=self._effective_state(tab),
-                last_event_at=tab.last_event_at,
-                session_id=tab.session_id,
-                session_file=tab.session_file,
-                last_error=tab.last_error,
-            ).__dict__
+            self._tab_snapshot(tab).__dict__
             for tab in self.tabs
         ]
         return {
@@ -220,6 +292,8 @@ class HiveMindDaemon:
             "hint_overlay_started_at": self.hint_overlay_started_at,
             "hint_overlay_until": self.hint_overlay_until,
             "active_index": self.active_index,
+            "audio_muted": self.sound.muted,
+            "music_active": self.sound.music_active,
             "tabs": tabs,
             "animation": {
                 "width": self.animation.width,
@@ -238,12 +312,15 @@ class HiveMindDaemon:
         async with self._lock:
             if command == "state":
                 return {"ok": True, "state": self.snapshot()}
+            if command == "watch":
+                return {"ok": True, "state": self.snapshot(), "stream": True}
             if command == "toggle":
                 await self.toggle_sidebar()
                 return {"ok": True, "state": self.snapshot()}
             if command == "hints":
                 self.hint_overlay_started_at = now_ts()
                 self.hint_overlay_until = self.hint_overlay_started_at + 8
+                await self._broadcast_state()
                 return {"ok": True, "state": self.snapshot()}
             if command == "shutdown":
                 self._should_stop.set()
@@ -266,9 +343,25 @@ class HiveMindDaemon:
             if command == "prompt":
                 await self.prompt(str(payload.get("message", "")))
                 return {"ok": True}
+            if command == "music-toggle":
+                await self.toggle_music()
+                return {"ok": True, "state": self.snapshot()}
+            if command == "music-stop":
+                await self.stop_music()
+                return {"ok": True, "state": self.snapshot()}
+            if command == "mute-toggle":
+                await self.set_muted(not self.sound.muted)
+                return {"ok": True, "state": self.snapshot()}
+            if command == "mute":
+                await self.set_muted(True)
+                return {"ok": True, "state": self.snapshot()}
+            if command == "unmute":
+                await self.set_muted(False)
+                return {"ok": True, "state": self.snapshot()}
             return {"ok": False, "error": f"unknown command: {command}"}
 
     async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        subscribed = False
         try:
             while True:
                 line = await reader.readline()
@@ -278,7 +371,14 @@ class HiveMindDaemon:
                 response = await self.handle_command(request.get("command", ""), request.get("payload"))
                 writer.write((json.dumps(response) + "\n").encode("utf-8"))
                 await writer.drain()
+                if response.get("stream"):
+                    self._watchers.add(writer)
+                    subscribed = True
+                    await reader.read()
+                    break
         finally:
+            if subscribed:
+                self._watchers.discard(writer)
             writer.close()
             await writer.wait_closed()
 

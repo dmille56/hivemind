@@ -12,6 +12,7 @@ class ProfileConfig:
     title: str | None = None
     model: str | None = None
     provider: str | None = None
+    sounds_enabled: bool = True
     animation_path: Path | None = None
     create_sound: Path | None = None
     select_sound: Path | None = None
@@ -31,6 +32,7 @@ class AppConfig:
     default_profile: str = "default"
     sidebar_width: int = 48
     stale_after_seconds: int = 300
+    music_enabled: bool = True
     profiles: dict[str, ProfileConfig] = field(default_factory=dict)
 
     @property
@@ -93,6 +95,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         default_profile=data.get("default_profile", "default"),
         sidebar_width=int(data.get("sidebar_width", 48)),
         stale_after_seconds=int(data.get("stale_after_seconds", 300)),
+        music_enabled=bool(data.get("music_enabled", True)),
     )
 
     profiles = data.get("profiles", {}) or {}
@@ -102,6 +105,7 @@ def load_config(path: Path | None = None) -> AppConfig:
             title=profile_data.get("title"),
             model=profile_data.get("model"),
             provider=profile_data.get("provider"),
+            sounds_enabled=bool(profile_data.get("sounds_enabled", True)),
             animation_path=_resolve_path(base_dir, profile_data.get("animation_path")),
             create_sound=_resolve_path(base_dir, profile_data.get("create_sound")),
             select_sound=_resolve_path(base_dir, profile_data.get("select_sound")),

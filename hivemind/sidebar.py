@@ -5,8 +5,9 @@ import json
 import socket
 import time
 from pathlib import Path
+import threading
 
-from .protocol import indicator_for_state, truncate
+from .protocol import format_relative_time, indicator_for_state, truncate
 
 
 def _ch(name: str, fallback: str) -> str:
@@ -77,7 +78,69 @@ def _rpc(socket_path: Path, command: str, payload: dict | None = None, timeout: 
             time.sleep(0.1)
 
 
-def _render(stdscr, state: dict, animation_index: int) -> None:
+def _rpc_status(socket_path: Path, command: str, payload: dict | None = None, timeout: float = 5.0) -> tuple[dict | None, str]:
+    response = _rpc(socket_path, command, payload=payload, timeout=timeout)
+    if response is None:
+        return None, f"rpc:{command} timeout"
+    if not response.get("ok", False):
+        return response, f"rpc:{command} error"
+    return response, f"rpc:{command} ok"
+
+
+def _sidebar_key_action(key: int) -> tuple[str, str | None, dict | None, bool]:
+    if key == -1:
+        return "-", None, None, False
+    if key == 27:
+        return "Esc", None, None, True
+    if key == ord("n"):
+        return "n", "new", None, False
+    if key == ord("x"):
+        return "x", "delete", None, False
+    if key in (curses.KEY_LEFT, ord("h"), ord(",")):
+        return ("h" if key == ord("h") else "," if key == ord(",") else "Left", "prev", None, False)
+    if key in (curses.KEY_RIGHT, ord("l"), ord(".")):
+        return ("l" if key == ord("l") else "." if key == ord(".") else "Right", "next", None, False)
+    if key == ord("t"):
+        return "t", "toggle", None, False
+    if key == ord("?"):
+        return "?", "hints", None, False
+    if key == ord("p"):
+        return "p", "prompt", {"message": "Continue."}, False
+    if key == ord("m"):
+        return "m", "music-toggle", None, False
+    if key == ord("s"):
+        return "s", "music-stop", None, False
+    if key == ord("M"):
+        return "M", "mute-toggle", None, False
+    if ord("1") <= key <= ord("9"):
+        return chr(key), "select", {"index": key - ord("1")}, False
+    key_name = chr(key) if 32 <= key <= 126 else str(key)
+    return key_name, None, None, False
+
+
+def _watch(socket_path: Path, state_box: dict, stop_event: threading.Event) -> None:
+    while not stop_event.is_set():
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(5.0)
+                client.connect(str(socket_path))
+                client.settimeout(None)
+                client.sendall((json.dumps({"command": "watch", "payload": {}}) + "\n").encode("utf-8"))
+                file = client.makefile("r", encoding="utf-8")
+                while not stop_event.is_set():
+                    line = file.readline()
+                    if not line:
+                        break
+                    message = json.loads(line)
+                    if isinstance(message, dict) and message.get("state"):
+                        state_box["state"] = message["state"]
+        except (FileNotFoundError, ConnectionRefusedError, OSError, json.JSONDecodeError):
+            if stop_event.is_set():
+                return
+            time.sleep(0.2)
+
+
+def _render(stdscr, state: dict, animation_index: int, footer_status: str) -> None:
     stdscr.erase()
     height, width = stdscr.getmaxyx()
     tabs = state.get("tabs", [])
@@ -89,20 +152,39 @@ def _render(stdscr, state: dict, animation_index: int) -> None:
         if x + len(label) >= width:
             break
         attr = curses.A_REVERSE if index == active_index else curses.A_NORMAL
+        if tab.get("state") == "stale":
+            attr |= curses.A_BOLD
+        elif tab.get("state") == "error":
+            attr |= curses.A_UNDERLINE
         stdscr.addstr(top, x, label, attr)
         x += len(label)
 
     middle_top = 2
     if tabs:
         tab = tabs[min(active_index, len(tabs) - 1)]
+        model = tab.get("model") or "-"
+        provider = tab.get("provider") or "-"
+        session_name = tab.get("session_name") or tab.get("session_id") or "-"
+        audio_bits = []
+        if state.get("audio_muted"):
+            audio_bits.append("muted")
+        if state.get("music_active"):
+            audio_bits.append("music")
+        audio_state = ", ".join(audio_bits) if audio_bits else "quiet"
         lines = [
             f"Profile: {tab['profile']}",
+            f"Model: {model} ({provider})",
             f"State: {tab['state']}",
-            f"Session: {tab.get('session_id') or '-'}",
+            f"Session: {session_name}",
+            f"Last event: {format_relative_time(float(tab.get('last_event_at', time.time()) or time.time()))}",
+            f"Audio: {audio_state}",
             f"Error: {tab.get('last_error') or '-'}",
         ]
     else:
         lines = ["No tabs"]
+
+    if tabs and tabs[min(active_index, len(tabs) - 1)].get("state") == "stale":
+        lines.insert(2, "Stale: attention needed")
 
     for row, line in enumerate(lines, start=middle_top):
         if row >= height - 6:
@@ -110,7 +192,7 @@ def _render(stdscr, state: dict, animation_index: int) -> None:
         stdscr.addstr(row, 1, truncate(line, max(0, width - 2)))
 
     footer_hint = "? help"
-    footer_text = f"Press {footer_hint}"
+    footer_text = f"Press {footer_hint} | {footer_status}"
     footer_x = max(width - len(footer_text) - 2, 1)
     footer_attr = curses.color_pair(1) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD
     if height > 0:
@@ -126,6 +208,9 @@ def _render(stdscr, state: dict, animation_index: int) -> None:
             (",", "previous tab"),
             (".", "next tab"),
             (("1-9"), "select tab"),
+            ("m", "music toggle"),
+            ("s", "music stop"),
+            ("M", "mute toggle"),
             ("?", "show this overlay"),
             ("q / Esc", "leave HiveMind table"),
         ]
@@ -225,42 +310,36 @@ def run_sidebar(socket_path: Path) -> None:
     def main(stdscr):
         curses.curs_set(0)
         _init_theme()
+        stdscr.keypad(True)
         stdscr.nodelay(True)
         animation_index = 0
         initial = _rpc(socket_path, "state", timeout=0.5)
-        last_state = (initial or {}).get("state", {})
+        state_box = {"state": (initial or {}).get("state", {})}
+        stop_event = threading.Event()
+        watcher = threading.Thread(target=_watch, args=(socket_path, state_box, stop_event), daemon=True)
+        watcher.start()
+        footer_status = "key:- rpc:idle watch:on"
         while True:
             try:
                 key = stdscr.getch()
             except curses.error:
                 key = -1
+            key_name = "-"
             if key == ord("q"):
                 break
-            if key == 27:
-                # Ignore bare Esc so tmux launch doesn't immediately close the pane.
+            key_name, command, payload, ignore = _sidebar_key_action(key)
+            if ignore:
                 continue
-            if key in (ord("n"),):
-                _rpc(socket_path, "new")
-            elif key in (ord("x"),):
-                _rpc(socket_path, "delete")
-            elif key in (curses.KEY_LEFT, ord("h")):
-                _rpc(socket_path, "prev")
-            elif key in (curses.KEY_RIGHT, ord("l")):
-                _rpc(socket_path, "next")
-            elif key in (ord("t"),):
-                _rpc(socket_path, "toggle")
-            elif key in (ord("?"),):
-                _rpc(socket_path, "hints")
-            elif key in (ord("p"),):
-                _rpc(socket_path, "prompt", {"message": "Continue."})
-            response = _rpc(socket_path, "state", timeout=0.25)
-            if response is not None:
-                state = response.get("state", last_state)
-                last_state = state
-            else:
-                state = last_state
-            _render(stdscr, state, animation_index)
+            if command is not None:
+                _, footer_status = _rpc_status(socket_path, command, payload)
+            elif key != -1:
+                footer_status = f"key:{key_name} ignored"
+            if key_name != "-" and not footer_status.startswith("key:"):
+                footer_status = f"key:{key_name} | {footer_status}"
+            state = state_box["state"]
+            _render(stdscr, state, animation_index, footer_status)
             animation_index += 1
             time.sleep(0.15)
+        stop_event.set()
 
     curses.wrapper(main)

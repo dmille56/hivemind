@@ -12,6 +12,7 @@ It manages agent tabs, shows status indicators, plays sounds, and renders a loop
 - keybindings for tab management and sidebar toggling
 - profile-based sounds and animation assets
 - optional background music
+- per-tab model, session, and last-event metadata in the sidebar
 
 ## Requirements
 
@@ -109,6 +110,9 @@ Bindings:
 - `prefix + h`, then `.`: next tab
 - `prefix + h`, then `1` through `9`: select tab 1 through 9
 - `prefix + h`, then `?`: show the hint overlay
+- `prefix + h`, then `m`: toggle background music
+- `prefix + h`, then `s`: stop background music
+- `prefix + h`, then `M`: mute or unmute sounds
 - `prefix + h`, then `q` or `Escape`: leave the HiveMind table
 
 Opening the sidebar with `prefix + h`, then `h` also flashes the hint overlay for a few seconds.

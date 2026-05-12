@@ -7,7 +7,7 @@ from unittest import mock
 from hivemind.cli import _cleanup_stale_daemon_lock, _daemon_debug_state, _daemon_lock_is_live, _write_daemon_lock, main
 from hivemind.config import AppConfig, ProfileConfig
 from hivemind.proctitle import set_process_title
-from hivemind.sidebar import _ch
+from hivemind.sidebar import _ch, _sidebar_key_action
 
 
 class CliTests(unittest.TestCase):
@@ -46,6 +46,12 @@ class CliTests(unittest.TestCase):
         with mock.patch("hivemind.sidebar.curses.ACS_ULCORNER", ord("q"), create=True):
             self.assertEqual(_ch("ACS_ULCORNER", "+"), "q")
 
+    def test_sidebar_key_actions_include_tab_switching(self):
+        self.assertEqual(_sidebar_key_action(ord(",")), (",", "prev", None, False))
+        self.assertEqual(_sidebar_key_action(ord(".")), (".", "next", None, False))
+        self.assertEqual(_sidebar_key_action(ord("1")), ("1", "select", {"index": 0}, False))
+        self.assertEqual(_sidebar_key_action(ord("9")), ("9", "select", {"index": 8}, False))
+
     def test_ctl_new_is_silent(self):
         with mock.patch("hivemind.cli._send_command", return_value={"ok": True, "state": {}}), mock.patch(
             "sys.stdout", new_callable=io.StringIO
@@ -59,6 +65,10 @@ class CliTests(unittest.TestCase):
         ) as stdout:
             self.assertEqual(main(["ctl", "state"]), 0)
             self.assertIn('"ok": true', stdout.getvalue())
+
+    def test_ctl_music_toggle_is_supported(self):
+        with mock.patch("hivemind.cli._send_command", return_value={"ok": True, "state": {}}):
+            self.assertEqual(main(["ctl", "music-toggle"]), 0)
 
 
 if __name__ == "__main__":

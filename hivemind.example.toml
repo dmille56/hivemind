@@ -5,9 +5,11 @@ animation_path = "assets/animations/default.json"
 default_profile = "default"
 sidebar_width = 48
 stale_after_seconds = 300
+music_enabled = true
 
 [profiles.default]
 title = "default"
 model = "gpt-5.4-nano"
 provider = "openai"
+sounds_enabled = true
 animation_path = "assets/animations/default.json"

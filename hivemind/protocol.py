@@ -51,13 +51,30 @@ def truncate(text: str, limit: int) -> str:
     return text[: max(0, limit - 1)] + "…"
 
 
+def format_relative_time(then_ts: float, now_ts_value: float | None = None) -> str:
+    now_ts_value = now_ts_value if now_ts_value is not None else now_ts()
+    delta = max(0, int(now_ts_value - then_ts))
+    if delta < 5:
+        return "just now"
+    if delta < 60:
+        return f"{delta}s ago"
+    minutes, seconds = divmod(delta, 60)
+    if minutes < 60:
+        return f"{minutes}m {seconds:02d}s ago"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes:02d}m ago"
+
+
 @dataclass
 class TabSnapshot:
     id: str
     title: str
     profile: str
+    model: str | None
+    provider: str | None
     state: str
     last_event_at: float
+    session_name: str | None = None
     session_id: str | None = None
     session_file: str | None = None
     last_error: str | None = None
