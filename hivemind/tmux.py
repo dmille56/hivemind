@@ -218,6 +218,20 @@ def pane_pid(pane_id: str) -> int | None:
         return None
 
 
+def pane_current_command(pane_id: str) -> str | None:
+    # Current command shown by tmux for the pane.
+    if which("tmux") is None:
+        return None
+    try:
+        res = _tmux("display-message", "-p", "-t", pane_id, "#{pane_current_command}")
+        if res.returncode != 0:
+            return None
+        cmd = (res.stdout or "").strip()
+        return cmd or None
+    except Exception:
+        return None
+
+
 def pid_is_alive(pid: int) -> bool:
     if pid <= 0:
         return False
@@ -235,7 +249,12 @@ def pane_is_dead(pane_id: str) -> bool:
     # Secondary: pid liveness (covers cases where tmux hasn't flipped pane_dead yet).
     pid = pane_pid(pane_id)
     if pid is None:
-        return not pane_exists(pane_id)
+        # If tmux can't provide a pid and also can't provide a current command,
+        # treat the pane as dead.
+        cmd = pane_current_command(pane_id)
+        if cmd is None:
+            return True
+        return False
     return not pid_is_alive(pid)
 
 

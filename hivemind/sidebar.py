@@ -6,9 +6,17 @@ import socket
 import time
 from pathlib import Path
 import threading
+import os
+import sys
 
 from .protocol import format_relative_time, indicator_for_state, truncate
 from .tmux import current_pane_id
+
+
+def _dlog(msg: str) -> None:
+    # Opt-in debug logging: set HIVEMIND_DEBUG=1 to enable.
+    if os.getenv("HIVEMIND_DEBUG") == "1":
+        print(f"[hivemind sidebar] {msg}", file=sys.stderr, flush=True)
 
 
 def _ch(name: str, fallback: str) -> str:
@@ -128,6 +136,7 @@ def _watch(socket_path: Path, state_box: dict, stop_event: threading.Event) -> N
                 client.settimeout(None)
                 client.sendall((json.dumps({"command": "watch", "payload": {}}) + "\n").encode("utf-8"))
                 file = client.makefile("r", encoding="utf-8")
+                _dlog("watch connected")
                 while not stop_event.is_set():
                     line = file.readline()
                     if not line:
@@ -135,6 +144,13 @@ def _watch(socket_path: Path, state_box: dict, stop_event: threading.Event) -> N
                     message = json.loads(line)
                     if isinstance(message, dict) and message.get("state"):
                         state_box["state"] = message["state"]
+                        tabs = state_box["state"].get("tabs", []) if isinstance(state_box.get("state"), dict) else []
+                        _dlog(
+                            "watch state update tabs="
+                            + str(len(tabs))
+                            + " active_index="
+                            + str(state_box["state"].get("active_index"))
+                        )
         except (FileNotFoundError, ConnectionRefusedError, OSError, json.JSONDecodeError):
             if stop_event.is_set():
                 return

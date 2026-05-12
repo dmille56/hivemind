@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import json
 import os
+import sys
 import uuid
 import time
 import shlex
@@ -15,6 +16,12 @@ from .protocol import TabSnapshot, indicator_for_state, now_ts
 from .pi_rpc import PiRpcProcess
 from .sound import SoundManager
 from . import tmux as tmux_utils
+
+
+def _dlog(msg: str) -> None:
+    # Opt-in debug logging: set HIVEMIND_DEBUG=1 to enable.
+    if os.getenv("HIVEMIND_DEBUG") == "1":
+        print(f"[hivemind daemon] {msg}", file=sys.stderr, flush=True)
 
 
 @dataclass
@@ -79,6 +86,14 @@ class HiveMindDaemon:
     async def _broadcast_state(self) -> None:
         if not self._watchers:
             return
+        _dlog(
+            "broadcast_state watchers="
+            + str(len(self._watchers))
+            + " tabs="
+            + str(len(self.tabs))
+            + " active_index="
+            + str(self.active_index)
+        )
         message = (json.dumps({"event": "state", "state": self.snapshot()}) + "\n").encode("utf-8")
         dead: set[asyncio.StreamWriter] = set()
         for writer in list(self._watchers):
@@ -159,6 +174,14 @@ class HiveMindDaemon:
         profile_cfg = self.config.profile(profile_name)
         tab = Tab(id=tab_id, title=title or profile_cfg.title or f"tab-{len(self.tabs) + 1}", profile=profile_name)
         self.tabs.append(tab)
+        _dlog(
+            "new_tab appended tab_id="
+            + tab_id
+            + " profile="
+            + str(profile_name)
+            + " spawn_process="
+            + str(spawn_process)
+        )
         if spawn_process:
             anchor = anchor_pane_id or self.agents_anchor_pane_id or tmux_utils.current_pane_id()
             if anchor:
@@ -180,7 +203,9 @@ class HiveMindDaemon:
             if profile_cfg.model:
                 pi_argv.extend(["--model", str(profile_cfg.model)])
 
-            shell_cmd = "exec env PI_CODING_AGENT_DIR={} {}".format(
+            # Ensure the tmux pane exits promptly when `pi` returns.
+            # (We avoid `exec` so the shell can exit after `pi` ends.)
+            shell_cmd = "env PI_CODING_AGENT_DIR={} {}; rc=$?; exit $rc".format(
                 shlex.quote(str(self.config.pi_config_dir)),
                 " ".join(shlex.quote(a) for a in pi_argv),
             )
@@ -192,8 +217,27 @@ class HiveMindDaemon:
                 cwd=str(self.config.root_dir),
             )
             if rc != 0 or not pane_id:
+                # Roll back the tab we optimistically appended.
+                # This prevents a pane-creation failure from leaving a ghost tab.
+                _dlog(
+                    "new_tab split_agent_pane failed tab_id="
+                    + tab_id
+                    + " rc="
+                    + str(rc)
+                    + " pane_id="
+                    + str(pane_id)
+                )
+                try:
+                    self.tabs.remove(tab)
+                except ValueError:
+                    pass
+                if self.tabs:
+                    self.active_index = min(self.active_index, len(self.tabs) - 1)
+                else:
+                    self.active_index = 0
                 raise RuntimeError(f"Failed to create tmux agent pane (rc={rc})")
             tab.pane_id = pane_id
+            _dlog("new_tab created pane_id=" + str(pane_id) + " tab_id=" + tab_id)
             tab.last_event_at = now_ts()
             tab.last_activity_at = tab.last_event_at
 
@@ -344,21 +388,58 @@ class HiveMindDaemon:
 
     async def _watch_pane(self, tab: Tab) -> None:
         # When the interactive pi pane is killed manually, close the tab immediately.
+        _dlog("_watch_pane start tab_id=" + tab.id + " pane_id=" + str(tab.pane_id))
+        debug_enabled = os.getenv("HIVEMIND_DEBUG") == "1"
         while not self._should_stop.is_set():
-            await asyncio.sleep(0.5)
             if tab.pane_id is None:
+                _dlog("_watch_pane exiting pane_id=None tab_id=" + tab.id)
                 return
-            if tmux_utils.pane_is_dead(tab.pane_id):
+
+            dead = tmux_utils.pane_is_dead(tab.pane_id)
+            _dlog(
+                "_watch_pane poll tab_id="
+                + tab.id
+                + " pane_id="
+                + str(tab.pane_id)
+                + " dead="
+                + str(dead)
+            )
+            if debug_enabled:
+                pane_pid = tmux_utils.pane_pid(tab.pane_id)
+                pane_cmd = tmux_utils.pane_current_command(tab.pane_id)
+                _dlog(
+                    "_watch_pane status tab_id="
+                    + tab.id
+                    + " pane_id="
+                    + str(tab.pane_id)
+                    + " pane_pid="
+                    + str(pane_pid)
+                    + " pane_current_command="
+                    + str(pane_cmd)
+                )
+            if dead:
+                _dlog("_watch_pane detected dead pane pane_id=" + str(tab.pane_id) + " tab_id=" + tab.id)
                 await self._close_dead_pane_tab(tab)
                 return
 
+            # Poll fairly frequently so the sidebar updates quickly after `pi` quits.
+            await asyncio.sleep(0.2)
+
     async def _close_dead_pane_tab(self, tab: Tab) -> None:
         # Remove tab from sidebar state.
+        _dlog("_close_dead_pane_tab enter tab_id=" + tab.id + " pane_id=" + str(tab.pane_id))
         async with self._lock:
             if tab not in self.tabs:
+                _dlog("_close_dead_pane_tab tab already removed tab_id=" + tab.id)
                 return
             idx = self.tabs.index(tab)
             self.tabs.pop(idx)
+            _dlog(
+                "_close_dead_pane_tab removed tab_id="
+                + tab.id
+                + " remaining_tabs="
+                + str(len(self.tabs))
+            )
 
             # Adjust active index.
             if not self.tabs:
@@ -377,7 +458,15 @@ class HiveMindDaemon:
         await self._stop_tab(tab)
 
         if need_new_tab:
-            await self.new_tab(anchor_pane_id=self.agents_anchor_pane_id)
+            try:
+                _dlog("_close_dead_pane_tab creating replacement tab (anchor=" + str(self.agents_anchor_pane_id) + ")")
+                await self.new_tab(anchor_pane_id=self.agents_anchor_pane_id)
+            except Exception:
+                # If we can't create a replacement pane, don't crash the daemon.
+                # Broadcast the current state so the sidebar doesn't get stuck.
+                _dlog("_close_dead_pane_tab replacement failed tab_id=" + tab.id)
+                await self._broadcast_state()
+                return
         else:
             active = self.active_tab() if self.tabs else None
             if active and active.pane_id is not None:

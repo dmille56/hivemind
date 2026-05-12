@@ -48,6 +48,18 @@ class TmuxTests(unittest.TestCase):
             self.assertIn("sh -lc", split_args["args"][-1])
             self.assertIn("sidebar", split_args["args"][-1])
 
+    def test_pane_is_dead_when_pid_and_command_missing(self):
+        with mock.patch.object(tmux, "pane_dead", return_value=False), mock.patch.object(
+            tmux, "pane_pid", return_value=None
+        ), mock.patch.object(tmux, "pane_current_command", return_value=None):
+            self.assertTrue(tmux.pane_is_dead("%1"))
+
+    def test_pane_is_not_dead_when_pid_missing_but_command_present(self):
+        with mock.patch.object(tmux, "pane_dead", return_value=False), mock.patch.object(
+            tmux, "pane_pid", return_value=None
+        ), mock.patch.object(tmux, "pane_current_command", return_value="bash"):
+            self.assertFalse(tmux.pane_is_dead("%1"))
+
 
 if __name__ == "__main__":
     unittest.main()

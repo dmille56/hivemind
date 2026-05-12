@@ -44,6 +44,7 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
             def fake_split_agent_pane(*args, **kwargs):
                 # The daemon will create the session dir before calling split.
                 # Create a dummy jsonl file so the daemon doesn't wait.
+                self.last_split_command = kwargs.get("command")
                 session_dirs = [p for p in session_root.glob("*") if p.is_dir()]
                 if session_dirs:
                     latest = max(session_dirs, key=lambda p: p.stat().st_mtime)
@@ -66,6 +67,40 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
                 tab = await daemon.new_tab(anchor_pane_id="%anchor")
                 self.assertEqual(tab.pane_id, "%%1")
                 self.assertEqual(split.call_args.kwargs.get("from_pane_id"), "%anchor")
+
+                # Command wrapper should allow the tmux pane to exit after `pi` returns.
+                cmd = self.last_split_command
+                self.assertEqual(cmd[:2], ["bash", "-lc"])
+                self.assertIn("env PI_CODING_AGENT_DIR=", cmd[2])
+                self.assertIn("rc=$?; exit $rc", cmd[2])
+
+    async def test_new_tab_rolls_back_on_split_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = AppConfig(
+                root_dir=root,
+                state_dir=root / ".hivemind",
+                socket_path=root / ".hivemind" / "socket",
+                pi_config_dir=root / ".pi-agent",
+                profiles={"default": ProfileConfig(name="default")},
+            )
+            daemon = HiveMindDaemon(config)
+
+            def fake_split_agent_pane(*args, **kwargs):
+                return 1, None
+
+            with patch(
+                "hivemind.daemon.tmux_utils.split_agent_pane",
+                side_effect=fake_split_agent_pane,
+            ), patch(
+                "hivemind.daemon.tmux_utils.select_pane",
+                return_value=0,
+            ):
+                with self.assertRaises(RuntimeError):
+                    await daemon.new_tab(anchor_pane_id="%anchor")
+
+            # The tab should not remain after pane creation fails.
+            self.assertEqual(len(daemon.tabs), 0)
 
     async def test_snapshot_includes_tab_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
