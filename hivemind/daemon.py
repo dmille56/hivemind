@@ -135,7 +135,7 @@ class HiveMindDaemon:
             # Layout can collapse when the previously-visible pane exits.
             # Recreate a placeholder content pane next to the sidebar so
             # swap-pane has a stable target.
-            content_pane = tmux_utils.create_content_placeholder_pane(sidebar_pane)
+            content_pane = tmux_utils.create_content_placeholder_pane(sidebar_pane, self.config.sidebar_width)
             if content_pane:
                 _dlog("layout repair: created placeholder content pane_id=" + content_pane)
                 tmux_utils.write_content_pane_id(state_dir, content_pane)

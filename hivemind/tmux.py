@@ -479,23 +479,50 @@ def discover_pane_id_by_title(pane_title: str) -> str | None:
     return None
 
 
-def create_content_placeholder_pane(sidebar_pane_id: str) -> str | None:
+def _window_width(pane_id: str) -> int | None:
+    if which("tmux") is None:
+        return None
+    res = _tmux("display-message", "-p", "-t", pane_id, "#{window_width}")
+    if res.returncode != 0:
+        return None
+    raw = (res.stdout or "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def create_content_placeholder_pane(sidebar_pane_id: str, sidebar_width: int) -> str | None:
     if which("tmux") is None:
         return None
     # Create an inert pane to the right of the sidebar.
-    split = _tmux(
+    window_width = _window_width(sidebar_pane_id)
+    # For `split-window -h -l X`, the size applies to the *new pane*.
+    # We want the new pane (content) to take most of the space.
+    content_width = (window_width - sidebar_width) if window_width is not None else None
+
+    split_args: list[str] = [
         "split-window",
         "-h",
         "-d",
-        "-P",
-        "-F",
-        "#{pane_id}",
-        "-t",
-        sidebar_pane_id,
-        "bash",
-        "-lc",
-        "sleep infinity",
+    ]
+    if content_width is not None and content_width > 0:
+        split_args.extend(["-l", str(content_width)])
+    split_args.extend(
+        [
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-t",
+            sidebar_pane_id,
+            "bash",
+            "-lc",
+            "sleep infinity",
+        ]
     )
+    split = _tmux(*split_args)
     if split.returncode != 0:
         return None
     pane_id = (split.stdout or "").strip() or None
