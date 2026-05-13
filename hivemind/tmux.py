@@ -9,6 +9,14 @@ import os
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SIDEBAR_PANE_TITLE = "HiveMind sidebar"
+CONTENT_PANE_TITLE = "HiveMind content"
+PARKING_PANE_TITLE = "HiveMind parking"
+
+
+def _content_pane_path(state_dir: Path | None) -> Path | None:
+    if state_dir is None:
+        return None
+    return state_dir / "content.pane"
 
 
 def _tmux_cmd(args: list[str]) -> str:
@@ -126,21 +134,28 @@ def split_agent_pane(
     title: str,
     command: list[str],
     cwd: str | None = None,
-) -> tuple[int, str | None]:
+) -> tuple[int, str | None, str | None]:
     if which("tmux") is None:
-        return 1, None
+        return 1, None, None
 
-    args: list[str] = ["split-window", "-v", "-b", "-P", "-F", "#{pane_id}", "-t", from_pane_id]
+    # Don't select the newly created pane; we control visibility explicitly
+    # via swap-pane when the tab becomes active.
+    #
+    # Use a horizontal split (-h) because the parking pane may have a
+    # minimal height (e.g. 2 rows) when the window isn't the active one.
+    args: list[str] = ["split-window", "-h", "-d", "-P", "-F", "#{pane_id}"]
     if cwd is not None:
         args.extend(["-c", cwd])
+    args.extend(["-t", from_pane_id])
     args.extend(command)
     res = _tmux(*args)
     if res.returncode != 0:
-        return res.returncode, None
+        stderr = (res.stderr or res.stdout or "").strip() or None
+        return res.returncode, None, stderr
     pane_id = (res.stdout or "").strip() or None
     if pane_id:
         _tmux("select-pane", "-t", pane_id, "-T", title)
-    return 0, pane_id
+    return 0, pane_id, None
 
 
 def _sidebar_pane_path(state_dir: Path | None) -> Path | None:
@@ -262,12 +277,21 @@ def toggle_sidebar_pane(width: int = 48, state_dir: Path | None = None) -> int:
     if which("tmux") is None:
         return 1
 
+    # The pane focused at the moment of toggling should remain the content pane.
+    # When we open the sidebar, tmux will focus the new sidebar pane by default,
+    # so we immediately re-select the original pane.
+    content_pane_before = current_pane_id()
+
     pane_id = _read_sidebar_pane_id(state_dir)
     if pane_id and _pane_exists(pane_id):
         if _tmux("kill-pane", "-t", pane_id).returncode == 0:
             _clear_sidebar_pane_id(state_dir)
+            if state_dir is not None:
+                _content_pane_path(state_dir).unlink(missing_ok=True)
             return 0
         _clear_sidebar_pane_id(state_dir)
+        if state_dir is not None:
+            _content_pane_path(state_dir).unlink(missing_ok=True)
 
     panes = _tmux("list-panes", "-a", "-F", "#{pane_id} #{pane_title}")
     if panes.returncode == 0:
@@ -285,4 +309,180 @@ def toggle_sidebar_pane(width: int = 48, state_dir: Path | None = None) -> int:
     if pane_id:
         _tmux("select-pane", "-t", pane_id, "-T", SIDEBAR_PANE_TITLE)
         _write_sidebar_pane_id(state_dir, pane_id)
+
+        # Restore focus to the original content pane if possible.
+        if content_pane_before and _pane_exists(content_pane_before):
+            _tmux("select-pane", "-t", content_pane_before)
+            _tmux("select-pane", "-t", content_pane_before, "-T", CONTENT_PANE_TITLE)
+            if state_dir is not None:
+                _content_pane_path(state_dir).write_text(content_pane_before + "\n", encoding="utf-8")
     return 0
+
+
+def _sidebar_pane_exists(state_dir: Path | None) -> bool:
+    pane_id = _read_sidebar_pane_id(state_dir)
+    return bool(pane_id and _pane_exists(pane_id))
+
+
+def read_sidebar_pane_id(state_dir: Path | None) -> str | None:
+    pane_id = _read_sidebar_pane_id(state_dir)
+    if not pane_id:
+        return None
+    if not _pane_exists(pane_id):
+        return None
+    return pane_id
+
+
+def read_content_pane_id(state_dir: Path | None) -> str | None:
+    path = _content_pane_path(state_dir)
+    if path is None:
+        return None
+    try:
+        pane_id = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not pane_id:
+        return None
+    return pane_id if _pane_exists(pane_id) else None
+
+
+def write_content_pane_id(state_dir: Path | None, pane_id: str) -> None:
+    path = _content_pane_path(state_dir)
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(pane_id + "\n", encoding="utf-8")
+
+
+def _tmux_current_session_name() -> str | None:
+    if which("tmux") is None:
+        return None
+    res = _tmux("display-message", "-p", "#{session_name}")
+    if res.returncode != 0:
+        return None
+    name = (res.stdout or "").strip()
+    return name or None
+
+
+def _parking_window_name() -> str | None:
+    session = _tmux_current_session_name()
+    if not session:
+        return None
+    return f"HiveMind parking ({session})"
+
+
+def _parking_anchor_pane_id() -> str | None:
+    window_name = _parking_window_name()
+    if not window_name:
+        return None
+    panes = _tmux("list-panes", "-t", window_name, "-F", "#{pane_id} #{pane_title}")
+    if panes.returncode != 0:
+        return None
+    for line in panes.stdout.splitlines():
+        pane_id, _, title = line.partition(" ")
+        if title.strip() == PARKING_PANE_TITLE:
+            return pane_id
+    # Fallback: first pane in that window.
+    for line in panes.stdout.splitlines():
+        pane_id = line.split(" ", 1)[0].strip()
+        if pane_id:
+            return pane_id
+    return None
+
+
+def ensure_parking_anchor_pane() -> str | None:
+    """Return a stable offscreen pane id where tab panes are created.
+
+    Implementation: a dedicated tmux window that is not focused by this tool.
+    """
+    if which("tmux") is None:
+        return None
+
+    existing = _parking_anchor_pane_id()
+    if existing:
+        return existing
+
+    window_name = _parking_window_name()
+    if not window_name:
+        return None
+
+    # Create a hidden window with one inert pane.
+    # If a previous parking window exists but its inert pane died and the
+    # window still has the same name, destroy and recreate.
+    create = _tmux(
+        "new-window",
+        "-d",
+        "-k",
+        "-n",
+        window_name,
+        "bash",
+        "-lc",
+        "sleep infinity",
+    )
+    if create.returncode != 0:
+        # Another process may have created it; re-check.
+        return _parking_anchor_pane_id()
+
+    anchor = _parking_anchor_pane_id()
+    if anchor:
+        _tmux("select-pane", "-t", anchor, "-T", PARKING_PANE_TITLE)
+        return anchor
+    return None
+
+
+def swap_panes(pane_a: str, pane_b: str) -> int:
+    if which("tmux") is None:
+        return 1
+    if pane_a == pane_b:
+        return 0
+    return _tmux("swap-pane", "-s", pane_a, "-t", pane_b).returncode
+
+
+def _pane_window_id(pane_id: str) -> str | None:
+    if which("tmux") is None:
+        return None
+    res = _tmux("display-message", "-p", "-t", pane_id, "#{window_id}")
+    if res.returncode != 0:
+        return None
+    window_id = (res.stdout or "").strip()
+    return window_id or None
+
+
+def infer_content_pane_id_from_sidebar(sidebar_pane_id: str) -> str | None:
+    """Infer the non-sidebar pane in the sidebar's window."""
+    window_id = _pane_window_id(sidebar_pane_id)
+    if not window_id:
+        return None
+    panes = _tmux("list-panes", "-t", window_id, "-F", "#{pane_id}")
+    if panes.returncode != 0:
+        return None
+    for pane in panes.stdout.splitlines():
+        pane_id = pane.strip()
+        if pane_id and pane_id != sidebar_pane_id:
+            return pane_id
+    return None
+
+
+def create_content_placeholder_pane(sidebar_pane_id: str) -> str | None:
+    if which("tmux") is None:
+        return None
+    # Create an inert pane to the right of the sidebar.
+    split = _tmux(
+        "split-window",
+        "-h",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-t",
+        sidebar_pane_id,
+        "bash",
+        "-lc",
+        "sleep infinity",
+    )
+    if split.returncode != 0:
+        return None
+    pane_id = (split.stdout or "").strip() or None
+    if pane_id:
+        _tmux("select-pane", "-t", pane_id, "-T", CONTENT_PANE_TITLE)
+    return pane_id

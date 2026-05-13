@@ -351,9 +351,6 @@ def run_sidebar(socket_path: Path) -> None:
                 continue
             if command == "new":
                 payload = payload or {}
-                anchor = current_pane_id()
-                if anchor:
-                    payload["anchor_pane_id"] = anchor
             if command is not None:
                 _, footer_status = _rpc_status(socket_path, command, payload)
             elif key != -1:

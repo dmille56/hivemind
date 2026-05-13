@@ -241,6 +241,8 @@ def main(argv: list[str] | None = None) -> int:
         response = _send_command(args.ctl_command, payload)
         if args.ctl_command == "state":
             print(json.dumps(response, indent=2))
+        if not response.get("ok", False) and args.ctl_command != "state":
+            print(json.dumps(response, indent=2), file=sys.stderr)
         return 0 if response.get("ok", False) else 1
 
     if args.command == "tmux":

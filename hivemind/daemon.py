@@ -60,8 +60,62 @@ class HiveMindDaemon:
         self._should_stop = asyncio.Event()
         self._watchers: set[asyncio.StreamWriter] = set()
         # Pane id to use as the split target for newly created tab panes.
-        # Set on first `new` tab request coming from tmux/terminal context.
+        # Set from first `new` tab request coming from tmux/terminal context.
+        # In the new layout this is an offscreen “parking” pane.
         self.agents_anchor_pane_id: str | None = None
+
+    def _ensure_parking_anchor(self) -> str:
+        if self.agents_anchor_pane_id is not None:
+            # Cached anchor can become stale after a pane/window collapse.
+            # Validate before reusing.
+            if tmux_utils.pane_exists(self.agents_anchor_pane_id):
+                return self.agents_anchor_pane_id
+            self.agents_anchor_pane_id = None
+        anchor = tmux_utils.ensure_parking_anchor_pane()
+        if not anchor:
+            raise RuntimeError("Missing tmux parking anchor pane id for new tab")
+        self.agents_anchor_pane_id = anchor
+        return anchor
+
+    def _select_pane_as_visible(self, pane_id: str) -> None:
+        """Make `pane_id` the currently visible right-side content pane.
+
+        If the sidebar is open and we have a tracked content slot, we swap panes so
+        that only the selected tab is visible to the user.
+        """
+        state_dir = self.config.state_dir
+        sidebar_pane = tmux_utils.read_sidebar_pane_id(state_dir)
+        if sidebar_pane is None:
+            tmux_utils.select_pane(pane_id)
+            return
+
+        content_pane = tmux_utils.read_content_pane_id(state_dir)
+        if content_pane is None:
+            # If the tracked content pane died/deleted, infer the current
+            # non-sidebar pane in the sidebar window.
+            content_pane = tmux_utils.infer_content_pane_id_from_sidebar(sidebar_pane)
+            if content_pane:
+                tmux_utils.write_content_pane_id(state_dir, content_pane)
+
+        if content_pane is None:
+            # Layout can collapse when the previously-visible pane exits.
+            # Recreate a placeholder content pane next to the sidebar so
+            # swap-pane has a stable target.
+            content_pane = tmux_utils.create_content_placeholder_pane(sidebar_pane)
+            if content_pane:
+                tmux_utils.write_content_pane_id(state_dir, content_pane)
+
+        if content_pane is None or content_pane == pane_id:
+            tmux_utils.select_pane(pane_id)
+            return
+
+        rc = tmux_utils.swap_panes(content_pane, pane_id)
+        if rc == 0:
+            tmux_utils.write_content_pane_id(state_dir, pane_id)
+            return
+
+        # Fallback: at least focus the selected pane.
+        tmux_utils.select_pane(pane_id)
 
     @property
     def socket_path(self) -> Path:
@@ -181,11 +235,8 @@ class HiveMindDaemon:
             + str(spawn_process)
         )
         if spawn_process:
-            anchor = anchor_pane_id or self.agents_anchor_pane_id or tmux_utils.current_pane_id()
-            if anchor:
-                self.agents_anchor_pane_id = anchor
-            if not self.agents_anchor_pane_id:
-                raise RuntimeError("Missing tmux anchor pane id for new tab")
+            _ = anchor_pane_id  # kept for API compatibility; we always create in parking.
+            anchor = self._ensure_parking_anchor()
 
             session_dir = self._tab_session_dir(tab_id)
             session_dir.mkdir(parents=True, exist_ok=True)
@@ -208,8 +259,8 @@ class HiveMindDaemon:
                 " ".join(shlex.quote(a) for a in pi_argv),
             )
 
-            rc, pane_id = tmux_utils.split_agent_pane(
-                from_pane_id=self.agents_anchor_pane_id,
+            rc, pane_id, tmux_stderr = tmux_utils.split_agent_pane(
+                from_pane_id=anchor,
                 title=tab.title,
                 command=["bash", "-lc", shell_cmd],
                 cwd=str(self.config.root_dir),
@@ -233,6 +284,8 @@ class HiveMindDaemon:
                     self.active_index = min(self.active_index, len(self.tabs) - 1)
                 else:
                     self.active_index = 0
+                if tmux_stderr:
+                    raise RuntimeError(f"Failed to create tmux agent pane (rc={rc}): {tmux_stderr}")
                 raise RuntimeError(f"Failed to create tmux agent pane (rc={rc})")
             tab.pane_id = pane_id
             _dlog("new_tab created pane_id=" + str(pane_id) + " tab_id=" + tab_id)
@@ -246,7 +299,7 @@ class HiveMindDaemon:
             tab.pane_task = asyncio.create_task(self._watch_pane(tab))
 
             # Ensure the newly created agent pane becomes the active interaction target.
-            tmux_utils.select_pane(pane_id)
+            self._select_pane_as_visible(pane_id)
         self.active_index = len(self.tabs) - 1
         self._apply_profile_audio(tab, "create")
         await self._sync_music()
@@ -463,7 +516,7 @@ class HiveMindDaemon:
 
         active = self.active_tab() if self.tabs else None
         if active and active.pane_id is not None:
-            tmux_utils.select_pane(active.pane_id)
+            self._select_pane_as_visible(active.pane_id)
         await self._sync_music()
         await self._broadcast_state()
 
@@ -534,7 +587,7 @@ class HiveMindDaemon:
         self._apply_profile_audio(active, "select")
         await self._sync_music()
         if active.pane_id is not None:
-            tmux_utils.select_pane(active.pane_id)
+            self._select_pane_as_visible(active.pane_id)
         await self._broadcast_state()
 
     async def next_tab(self) -> None:
@@ -561,7 +614,7 @@ class HiveMindDaemon:
         self._apply_profile_audio(active, "select")
         await self._sync_music()
         if active.pane_id is not None:
-            tmux_utils.select_pane(active.pane_id)
+            self._select_pane_as_visible(active.pane_id)
         await self._broadcast_state()
 
     async def _stop_tab(self, tab: Tab) -> None:
@@ -671,42 +724,75 @@ class HiveMindDaemon:
                 self._should_stop.set()
                 return {"ok": True}
             if command == "next":
-                await self.next_tab()
-                return {"ok": True, "state": self.snapshot()}
+                try:
+                    await self.next_tab()
+                    return {"ok": True, "state": self.snapshot()}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
             if command == "prev":
-                await self.prev_tab()
-                return {"ok": True, "state": self.snapshot()}
+                try:
+                    await self.prev_tab()
+                    return {"ok": True, "state": self.snapshot()}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
             if command == "select":
-                await self.select_tab(int(payload.get("index", 0)))
-                return {"ok": True, "state": self.snapshot()}
+                try:
+                    await self.select_tab(int(payload.get("index", 0)))
+                    return {"ok": True, "state": self.snapshot()}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
             if command == "new":
-                await self.new_tab(
-                    payload.get("title"),
-                    payload.get("profile"),
-                    anchor_pane_id=payload.get("anchor_pane_id"),
-                )
-                return {"ok": True, "state": self.snapshot()}
+                try:
+                    await self.new_tab(
+                        payload.get("title"),
+                        payload.get("profile"),
+                        anchor_pane_id=payload.get("anchor_pane_id"),
+                    )
+                    return {"ok": True, "state": self.snapshot()}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
             if command == "delete":
-                await self.delete_tab(payload.get("index"))
-                return {"ok": True, "state": self.snapshot()}
+                try:
+                    await self.delete_tab(payload.get("index"))
+                    return {"ok": True, "state": self.snapshot()}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
             if command == "prompt":
-                await self.prompt(str(payload.get("message", "")))
-                return {"ok": True}
+                try:
+                    await self.prompt(str(payload.get("message", "")))
+                    return {"ok": True}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
             if command == "music-toggle":
-                await self.toggle_music()
-                return {"ok": True, "state": self.snapshot()}
+                try:
+                    await self.toggle_music()
+                    return {"ok": True, "state": self.snapshot()}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
             if command == "music-stop":
-                await self.stop_music()
-                return {"ok": True, "state": self.snapshot()}
+                try:
+                    await self.stop_music()
+                    return {"ok": True, "state": self.snapshot()}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
             if command == "mute-toggle":
-                await self.set_muted(not self.sound.muted)
-                return {"ok": True, "state": self.snapshot()}
+                try:
+                    await self.set_muted(not self.sound.muted)
+                    return {"ok": True, "state": self.snapshot()}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
             if command == "mute":
-                await self.set_muted(True)
-                return {"ok": True, "state": self.snapshot()}
+                try:
+                    await self.set_muted(True)
+                    return {"ok": True, "state": self.snapshot()}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
             if command == "unmute":
-                await self.set_muted(False)
-                return {"ok": True, "state": self.snapshot()}
+                try:
+                    await self.set_muted(False)
+                    return {"ok": True, "state": self.snapshot()}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
             return {"ok": False, "error": f"unknown command: {command}"}
 
     async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

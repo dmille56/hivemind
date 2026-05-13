@@ -49,12 +49,15 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
                 if session_dirs:
                     latest = max(session_dirs, key=lambda p: p.stat().st_mtime)
                     (latest / "dummy.jsonl").write_text("{}\n", encoding="utf-8")
-                return 0, "%%1"
+                return 0, "%%1", None
 
             with patch(
                 "hivemind.daemon.tmux_utils.split_agent_pane",
                 side_effect=fake_split_agent_pane,
             ) as split, patch(
+                "hivemind.daemon.tmux_utils.ensure_parking_anchor_pane",
+                return_value="%parking",
+            ), patch(
                 "hivemind.daemon.tmux_utils.select_pane",
                 return_value=0,
             ), patch(
@@ -66,7 +69,7 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
             ):
                 tab = await daemon.new_tab(anchor_pane_id="%anchor")
                 self.assertEqual(tab.pane_id, "%%1")
-                self.assertEqual(split.call_args.kwargs.get("from_pane_id"), "%anchor")
+                self.assertEqual(split.call_args.kwargs.get("from_pane_id"), "%parking")
 
                 # Command wrapper should allow the tmux pane to exit after `pi` returns.
                 cmd = self.last_split_command
@@ -87,11 +90,14 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
             daemon = HiveMindDaemon(config)
 
             def fake_split_agent_pane(*args, **kwargs):
-                return 1, None
+                return 1, None, "tmux:split-window failed"
 
             with patch(
                 "hivemind.daemon.tmux_utils.split_agent_pane",
                 side_effect=fake_split_agent_pane,
+            ), patch(
+                "hivemind.daemon.tmux_utils.ensure_parking_anchor_pane",
+                return_value="%parking",
             ), patch(
                 "hivemind.daemon.tmux_utils.select_pane",
                 return_value=0,
@@ -142,6 +148,88 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
             # Selecting the busy tab should not force it back to idle.
             await daemon.select_tab(0)
             self.assertEqual(daemon.tabs[0].state, "busy")
+
+    async def test_select_tab_swaps_into_visible_slot_when_sidebar_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = AppConfig(
+                root_dir=root,
+                state_dir=root / ".hivemind",
+                socket_path=root / ".hivemind" / "socket",
+                pi_config_dir=root / ".pi-agent",
+                profiles={"default": ProfileConfig(name="default", sounds_enabled=False)},
+                music_enabled=False,
+            )
+            daemon = HiveMindDaemon(config)
+
+            # Two background panes (in parking). Selection should swap the active pane
+            # into the content slot.
+            tab0 = await daemon.new_tab(spawn_process=False, title="t0")
+            tab1 = await daemon.new_tab(spawn_process=False, title="t1")
+            tab0.pane_id = "%tab0"
+            tab1.pane_id = "%tab1"
+
+            with patch(
+                "hivemind.daemon.tmux_utils.read_sidebar_pane_id",
+                return_value="%sidebar",
+            ), patch(
+                "hivemind.daemon.tmux_utils.read_content_pane_id",
+                return_value="%content",
+            ), patch(
+                "hivemind.daemon.tmux_utils.swap_panes",
+                return_value=0,
+            ) as swap, patch(
+                "hivemind.daemon.tmux_utils.write_content_pane_id",
+            ), patch(
+                "hivemind.daemon.tmux_utils.select_pane",
+                return_value=0,
+            ):
+                await daemon.select_tab(1)
+
+            swap.assert_called_once_with("%content", "%tab1")
+
+    async def test_select_tab_recreates_placeholder_when_content_slot_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = AppConfig(
+                root_dir=root,
+                state_dir=root / ".hivemind",
+                socket_path=root / ".hivemind" / "socket",
+                pi_config_dir=root / ".pi-agent",
+                profiles={"default": ProfileConfig(name="default", sounds_enabled=False)},
+                music_enabled=False,
+            )
+            daemon = HiveMindDaemon(config)
+
+            tab0 = await daemon.new_tab(spawn_process=False, title="t0")
+            tab1 = await daemon.new_tab(spawn_process=False, title="t1")
+            tab0.pane_id = "%tab0"
+            tab1.pane_id = "%tab1"
+
+            with patch(
+                "hivemind.daemon.tmux_utils.read_sidebar_pane_id",
+                return_value="%sidebar",
+            ), patch(
+                "hivemind.daemon.tmux_utils.read_content_pane_id",
+                return_value=None,
+            ), patch(
+                "hivemind.daemon.tmux_utils.infer_content_pane_id_from_sidebar",
+                return_value=None,
+            ), patch(
+                "hivemind.daemon.tmux_utils.create_content_placeholder_pane",
+                return_value="%placeholder",
+            ), patch(
+                "hivemind.daemon.tmux_utils.swap_panes",
+                return_value=0,
+            ) as swap, patch(
+                "hivemind.daemon.tmux_utils.write_content_pane_id",
+            ), patch(
+                "hivemind.daemon.tmux_utils.select_pane",
+                return_value=0,
+            ):
+                await daemon.select_tab(1)
+
+            swap.assert_called_once_with("%placeholder", "%tab1")
 
     async def test_session_entry_does_not_clobber_busy(self):
         with tempfile.TemporaryDirectory() as tmp:

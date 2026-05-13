@@ -33,11 +33,18 @@ class TmuxTests(unittest.TestCase):
             def fake_tmux(*args: str) -> subprocess.CompletedProcess[str]:
                 if args[0] == "list-panes":
                     return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+                if args[0] == "display-message":
+                    # First call comes from current_pane_id() before the split.
+                    return subprocess.CompletedProcess(args, 0, stdout="%content\n", stderr="")
                 if args[0] == "split-window":
                     split_args["args"] = args
                     return subprocess.CompletedProcess(args, 0, stdout="%99\n", stderr="")
                 if args[0] == "select-pane":
-                    self.assertIn("HiveMind sidebar", args)
+                    # Can be called twice: once for sidebar, once for content.
+                    if ("HiveMind sidebar" in args) or ("HiveMind content" in args) or (len(args) == 3 and args[1] == "-t"):
+                        pass
+                    else:
+                        self.fail(f"unexpected select-pane args: {args}")
                     return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
                 self.fail(f"unexpected tmux call: {args}")
 
@@ -45,6 +52,7 @@ class TmuxTests(unittest.TestCase):
                 self.assertEqual(tmux.toggle_sidebar_pane(state_dir=state_dir), 0)
 
             self.assertEqual((state_dir / "sidebar.pane").read_text(encoding="utf-8").strip(), "%99")
+            self.assertEqual((state_dir / "content.pane").read_text(encoding="utf-8").strip(), "%content")
             self.assertIn("sh -lc", split_args["args"][-1])
             self.assertIn("sidebar", split_args["args"][-1])
 
