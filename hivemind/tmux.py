@@ -364,33 +364,53 @@ def _tmux_current_session_name() -> str | None:
     return name or None
 
 
-def _parking_window_name() -> str | None:
-    session = _tmux_current_session_name()
+def _parking_window_name(session_name: str | None = None) -> str | None:
+    session = session_name or _tmux_current_session_name()
     if not session:
         return None
     return f"HiveMind parking ({session})"
 
 
-def _parking_anchor_pane_id() -> str | None:
-    window_name = _parking_window_name()
-    if not window_name:
+def pane_session_name(pane_id: str) -> str | None:
+    """Return the tmux session name for a specific pane."""
+    if which("tmux") is None:
         return None
-    panes = _tmux("list-panes", "-t", window_name, "-F", "#{pane_id} #{pane_title}")
+    res = _tmux("display-message", "-p", "-t", pane_id, "#{session_name}")
+    if res.returncode != 0:
+        return None
+    name = (res.stdout or "").strip()
+    return name or None
+
+
+def _parking_anchor_pane_id(session_name: str | None = None) -> str | None:
+    if which("tmux") is None:
+        return None
+
+    # Avoid fragile targeting by window name (window name includes spaces /
+    # punctuation). Search all panes and filter by pane title.
+    panes = _tmux(
+        "list-panes",
+        "-a",
+        "-F",
+        "#{pane_id} #{pane_title} #{session_name}",
+    )
     if panes.returncode != 0:
         return None
+
     for line in panes.stdout.splitlines():
-        pane_id, _, title = line.partition(" ")
-        if title.strip() == PARKING_PANE_TITLE:
-            return pane_id
-    # Fallback: first pane in that window.
-    for line in panes.stdout.splitlines():
-        pane_id = line.split(" ", 1)[0].strip()
-        if pane_id:
-            return pane_id
+        parts = line.split(" ", 2)
+        if len(parts) < 2:
+            continue
+        pane_id = parts[0].strip()
+        pane_title = parts[1].strip()
+        pane_session = parts[2].strip() if len(parts) == 3 else ""
+        if pane_title == PARKING_PANE_TITLE and (not session_name or pane_session == session_name):
+            return pane_id or None
+
     return None
 
 
-def ensure_parking_anchor_pane() -> str | None:
+def ensure_parking_anchor_pane(anchor_pane_id: str | None = None) -> str | None:
     """Return a stable offscreen pane id where tab panes are created.
 
     Implementation: a dedicated tmux window that is not focused by this tool.
@@ -398,36 +418,46 @@ def ensure_parking_anchor_pane() -> str | None:
     if which("tmux") is None:
         return None
 
-    existing = _parking_anchor_pane_id()
+    session_name = None
+    if anchor_pane_id:
+        session_name = pane_session_name(anchor_pane_id)
+
+    # Prefer whatever parking already exists in the appropriate session.
+    existing = _parking_anchor_pane_id(session_name=session_name)
     if existing:
         return existing
 
-    window_name = _parking_window_name()
+    window_name = _parking_window_name(session_name)
     if not window_name:
         return None
 
     # Create a hidden window with one inert pane.
     # If a previous parking window exists but its inert pane died and the
     # window still has the same name, destroy and recreate.
-    create = _tmux(
+    # Capture the newly created pane id directly so we don't need to
+    # rediscover it by (brittle) naming.
+    create_args: list[str] = [
         "new-window",
         "-d",
         "-k",
         "-n",
         window_name,
-        "bash",
-        "-lc",
-        "sleep infinity",
-    )
+    ]
+    if session_name:
+        create_args.extend(["-t", session_name])
+    create_args.extend(["-P", "-F", "#{pane_id}", "bash", "-lc", "sleep infinity"])
+    create = _tmux(*create_args)
     if create.returncode != 0:
         # Another process may have created it; re-check.
-        return _parking_anchor_pane_id()
+        return _parking_anchor_pane_id(session_name=session_name)
 
-    anchor = _parking_anchor_pane_id()
+    anchor = (create.stdout or "").strip() or None
     if anchor:
         _tmux("select-pane", "-t", anchor, "-T", PARKING_PANE_TITLE)
         return anchor
-    return None
+
+    # Fallback: locate via title.
+    return _parking_anchor_pane_id(session_name=session_name)
 
 
 def swap_panes(pane_a: str, pane_b: str) -> int:

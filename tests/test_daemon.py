@@ -57,7 +57,7 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
             ) as split, patch(
                 "hivemind.daemon.tmux_utils.ensure_parking_anchor_pane",
                 return_value="%parking",
-            ), patch(
+            ) as ensure_parking, patch(
                 "hivemind.daemon.tmux_utils.select_pane",
                 return_value=0,
             ), patch(
@@ -70,12 +70,52 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
                 tab = await daemon.new_tab(anchor_pane_id="%anchor")
                 self.assertEqual(tab.pane_id, "%%1")
                 self.assertEqual(split.call_args.kwargs.get("from_pane_id"), "%parking")
+                ensure_parking.assert_called_once()
+                self.assertEqual(ensure_parking.call_args.kwargs.get("anchor_pane_id"), "%anchor")
 
                 # Command wrapper should allow the tmux pane to exit after `pi` returns.
                 cmd = self.last_split_command
                 self.assertEqual(cmd[:2], ["bash", "-lc"])
                 self.assertIn("env PI_CODING_AGENT_DIR=", cmd[2])
                 self.assertIn("rc=$?; exit $rc", cmd[2])
+
+    async def test_new_tab_recreates_dead_cached_parking_anchor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = AppConfig(
+                root_dir=root,
+                state_dir=root / ".hivemind",
+                socket_path=root / ".hivemind" / "socket",
+                pi_config_dir=root / ".pi-agent",
+                profiles={"default": ProfileConfig(name="default")},
+            )
+            daemon = HiveMindDaemon(config)
+            daemon.agents_anchor_pane_id = "%dead"
+
+            with patch("hivemind.daemon.tmux_utils.pane_exists", return_value=True), patch(
+                "hivemind.daemon.tmux_utils.pane_is_dead", return_value=True
+            ) as pane_is_dead, patch(
+                "hivemind.daemon.tmux_utils.ensure_parking_anchor_pane",
+                return_value="%parking-new",
+            ) as ensure_parking, patch(
+                "hivemind.daemon.tmux_utils.split_agent_pane",
+                return_value=(0, "%1", None),
+            ), patch(
+                "hivemind.daemon.tmux_utils.select_pane",
+                return_value=0,
+            ), patch(
+                "hivemind.daemon.HiveMindDaemon._watch_session_jsonl",
+                new=AsyncMock(return_value=None),
+            ), patch(
+                "hivemind.daemon.HiveMindDaemon._watch_pane",
+                new=AsyncMock(return_value=None),
+            ):
+                tab = await daemon.new_tab(anchor_pane_id="%anchor")
+
+            self.assertEqual(tab.pane_id, "%1")
+            pane_is_dead.assert_called_once_with("%dead")
+            ensure_parking.assert_called_once_with(anchor_pane_id="%anchor")
+            self.assertEqual(daemon.agents_anchor_pane_id, "%parking-new")
 
     async def test_new_tab_rolls_back_on_split_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -343,7 +383,7 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
             ):
                 await daemon.select_tab(1)
 
-            create_placeholder.assert_called_once_with("%sidebar")
+            create_placeholder.assert_called_once_with("%sidebar", config.sidebar_width)
             write_content.assert_called_once_with(config.state_dir, "%placeholder")
             swap.assert_called_once_with("%placeholder", "%tab1")
 

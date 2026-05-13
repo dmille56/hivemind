@@ -64,14 +64,14 @@ class HiveMindDaemon:
         # In the new layout this is an offscreen “parking” pane.
         self.agents_anchor_pane_id: str | None = None
 
-    def _ensure_parking_anchor(self) -> str:
+    def _ensure_parking_anchor(self, anchor_pane_id: str | None) -> str:
         if self.agents_anchor_pane_id is not None:
             # Cached anchor can become stale after a pane/window collapse.
             # Validate before reusing.
-            if tmux_utils.pane_exists(self.agents_anchor_pane_id):
+            if tmux_utils.pane_exists(self.agents_anchor_pane_id) and not tmux_utils.pane_is_dead(self.agents_anchor_pane_id):
                 return self.agents_anchor_pane_id
             self.agents_anchor_pane_id = None
-        anchor = tmux_utils.ensure_parking_anchor_pane()
+        anchor = tmux_utils.ensure_parking_anchor_pane(anchor_pane_id=anchor_pane_id)
         if not anchor:
             raise RuntimeError("Missing tmux parking anchor pane id for new tab")
         self.agents_anchor_pane_id = anchor
@@ -277,8 +277,7 @@ class HiveMindDaemon:
             + str(spawn_process)
         )
         if spawn_process:
-            _ = anchor_pane_id  # kept for API compatibility; we always create in parking.
-            anchor = self._ensure_parking_anchor()
+            anchor = self._ensure_parking_anchor(anchor_pane_id)
 
             session_dir = self._tab_session_dir(tab_id)
             session_dir.mkdir(parents=True, exist_ok=True)
