@@ -448,6 +448,10 @@ def _pane_window_id(pane_id: str) -> str | None:
     return window_id or None
 
 
+def pane_window_id(pane_id: str) -> str | None:
+    return _pane_window_id(pane_id)
+
+
 def infer_content_pane_id_from_sidebar(sidebar_pane_id: str) -> str | None:
     """Infer the non-sidebar pane in the sidebar's window."""
     window_id = _pane_window_id(sidebar_pane_id)
@@ -459,6 +463,18 @@ def infer_content_pane_id_from_sidebar(sidebar_pane_id: str) -> str | None:
     for pane in panes.stdout.splitlines():
         pane_id = pane.strip()
         if pane_id and pane_id != sidebar_pane_id:
+            return pane_id
+    return None
+
+
+def discover_pane_id_by_title(pane_title: str) -> str | None:
+    """Find a pane by its title anywhere on the tmux server."""
+    panes = _tmux("list-panes", "-a", "-F", "#{pane_id} #{pane_title}")
+    if panes.returncode != 0:
+        return None
+    for line in panes.stdout.splitlines():
+        pane_id, _, title = line.partition(" ")
+        if title.strip() == pane_title:
             return pane_id
     return None
 

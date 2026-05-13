@@ -176,17 +176,27 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
                 "hivemind.daemon.tmux_utils.read_content_pane_id",
                 return_value="%content",
             ), patch(
+                "hivemind.daemon.tmux_utils.pane_window_id",
+                side_effect=lambda pane_id: "%win1" if pane_id in {"%sidebar", "%content"} else None,
+            ), patch(
+                "hivemind.daemon.tmux_utils.infer_content_pane_id_from_sidebar",
+                return_value=None,
+            ), patch(
+                "hivemind.daemon.tmux_utils.create_content_placeholder_pane",
+                return_value="%placeholder",
+            ), patch(
                 "hivemind.daemon.tmux_utils.swap_panes",
                 return_value=0,
             ) as swap, patch(
                 "hivemind.daemon.tmux_utils.write_content_pane_id",
-            ), patch(
+            ) as write_content, patch(
                 "hivemind.daemon.tmux_utils.select_pane",
                 return_value=0,
             ):
                 await daemon.select_tab(1)
 
             swap.assert_called_once_with("%content", "%tab1")
+            write_content.assert_not_called()
 
     async def test_select_tab_recreates_placeholder_when_content_slot_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -213,6 +223,9 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
                 "hivemind.daemon.tmux_utils.read_content_pane_id",
                 return_value=None,
             ), patch(
+                "hivemind.daemon.tmux_utils.pane_window_id",
+                side_effect=lambda pane_id: "%win1" if pane_id == "%sidebar" else None,
+            ), patch(
                 "hivemind.daemon.tmux_utils.infer_content_pane_id_from_sidebar",
                 return_value=None,
             ), patch(
@@ -229,6 +242,109 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
             ):
                 await daemon.select_tab(1)
 
+            swap.assert_called_once_with("%placeholder", "%tab1")
+
+    async def test_select_tab_rediscover_sidebar_when_sidebar_file_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = AppConfig(
+                root_dir=root,
+                state_dir=root / ".hivemind",
+                socket_path=root / ".hivemind" / "socket",
+                pi_config_dir=root / ".pi-agent",
+                profiles={"default": ProfileConfig(name="default", sounds_enabled=False)},
+                music_enabled=False,
+            )
+            daemon = HiveMindDaemon(config)
+
+            tab0 = await daemon.new_tab(spawn_process=False, title="t0")
+            tab1 = await daemon.new_tab(spawn_process=False, title="t1")
+            tab0.pane_id = "%tab0"
+            tab1.pane_id = "%tab1"
+
+            with patch(
+                "hivemind.daemon.tmux_utils.read_sidebar_pane_id",
+                return_value=None,
+            ), patch(
+                "hivemind.daemon.tmux_utils.discover_pane_id_by_title",
+                return_value="%sidebar",
+            ) as discover, patch(
+                "hivemind.daemon.tmux_utils.toggle_sidebar_pane",
+                return_value=0,
+            ) as toggle, patch(
+                "hivemind.daemon.tmux_utils.read_content_pane_id",
+                return_value="%content",
+            ), patch(
+                "hivemind.daemon.tmux_utils.pane_window_id",
+                side_effect=lambda pane_id: "%win1" if pane_id in {"%sidebar", "%content"} else None,
+            ), patch(
+                "hivemind.daemon.tmux_utils.infer_content_pane_id_from_sidebar",
+                return_value=None,
+            ), patch(
+                "hivemind.daemon.tmux_utils.create_content_placeholder_pane",
+                return_value="%placeholder",
+            ), patch(
+                "hivemind.daemon.tmux_utils.swap_panes",
+                return_value=0,
+            ) as swap, patch(
+                "hivemind.daemon.tmux_utils.write_content_pane_id",
+            ), patch(
+                "hivemind.daemon.tmux_utils.select_pane",
+                return_value=0,
+            ):
+                await daemon.select_tab(1)
+
+            discover.assert_called_once()
+            toggle.assert_not_called()
+            self.assertEqual((config.state_dir / "sidebar.pane").read_text(encoding="utf-8").strip(), "%sidebar")
+            swap.assert_called_once_with("%content", "%tab1")
+
+    async def test_select_tab_rebuilds_content_when_tracked_pane_is_in_other_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = AppConfig(
+                root_dir=root,
+                state_dir=root / ".hivemind",
+                socket_path=root / ".hivemind" / "socket",
+                pi_config_dir=root / ".pi-agent",
+                profiles={"default": ProfileConfig(name="default", sounds_enabled=False)},
+                music_enabled=False,
+            )
+            daemon = HiveMindDaemon(config)
+
+            tab0 = await daemon.new_tab(spawn_process=False, title="t0")
+            tab1 = await daemon.new_tab(spawn_process=False, title="t1")
+            tab0.pane_id = "%tab0"
+            tab1.pane_id = "%tab1"
+
+            with patch(
+                "hivemind.daemon.tmux_utils.read_sidebar_pane_id",
+                return_value="%sidebar",
+            ), patch(
+                "hivemind.daemon.tmux_utils.read_content_pane_id",
+                return_value="%otherwindowpane",
+            ), patch(
+                "hivemind.daemon.tmux_utils.pane_window_id",
+                side_effect=lambda pane_id: "%sidebarwin" if pane_id == "%sidebar" else "%otherwin",
+            ), patch(
+                "hivemind.daemon.tmux_utils.infer_content_pane_id_from_sidebar",
+                return_value=None,
+            ), patch(
+                "hivemind.daemon.tmux_utils.create_content_placeholder_pane",
+                return_value="%placeholder",
+            ) as create_placeholder, patch(
+                "hivemind.daemon.tmux_utils.write_content_pane_id",
+            ) as write_content, patch(
+                "hivemind.daemon.tmux_utils.swap_panes",
+                return_value=0,
+            ) as swap, patch(
+                "hivemind.daemon.tmux_utils.select_pane",
+                return_value=0,
+            ):
+                await daemon.select_tab(1)
+
+            create_placeholder.assert_called_once_with("%sidebar")
+            write_content.assert_called_once_with(config.state_dir, "%placeholder")
             swap.assert_called_once_with("%placeholder", "%tab1")
 
     async def test_session_entry_does_not_clobber_busy(self):

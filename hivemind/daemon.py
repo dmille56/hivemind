@@ -84,17 +84,51 @@ class HiveMindDaemon:
         that only the selected tab is visible to the user.
         """
         state_dir = self.config.state_dir
+
         sidebar_pane = tmux_utils.read_sidebar_pane_id(state_dir)
         if sidebar_pane is None:
+            # sidebar.pane can go stale if the sidebar pane was recreated or
+            # its pane id changed. Rediscover by title before giving up.
+            sidebar_pane = tmux_utils.discover_pane_id_by_title(tmux_utils.SIDEBAR_PANE_TITLE)
+            if sidebar_pane:
+                _dlog("layout repair: rediscovered sidebar pane_id=" + sidebar_pane)
+                # Keep sidebar.pane in sync for future selections.
+                (state_dir / "sidebar.pane").write_text(sidebar_pane + "\n", encoding="utf-8")
+
+        if sidebar_pane is None:
+            # Try to recreate the sidebar if it exists but the id file drifted,
+            # or if the sidebar pane was destroyed.
+            _dlog("layout repair: recreating sidebar pane")
+            tmux_utils.toggle_sidebar_pane(self.config.sidebar_width, state_dir)
+            sidebar_pane = tmux_utils.read_sidebar_pane_id(state_dir)
+
+        if sidebar_pane is None:
+            # If we can't even find the sidebar pane, fall back to focusing the
+            # selected pane.
+            _dlog("layout repair: no sidebar pane found; focusing pane_id=" + pane_id)
             tmux_utils.select_pane(pane_id)
             return
 
         content_pane = tmux_utils.read_content_pane_id(state_dir)
+        if content_pane is not None:
+            sidebar_window = tmux_utils.pane_window_id(sidebar_pane)
+            content_window = tmux_utils.pane_window_id(content_pane)
+            if sidebar_window is None or content_window is None or content_window != sidebar_window:
+                _dlog(
+                    "layout repair: tracked content pane stale pane_id="
+                    + str(content_pane)
+                    + " sidebar_window="
+                    + str(sidebar_window)
+                    + " content_window="
+                    + str(content_window)
+                )
+                content_pane = None
         if content_pane is None:
             # If the tracked content pane died/deleted, infer the current
             # non-sidebar pane in the sidebar window.
             content_pane = tmux_utils.infer_content_pane_id_from_sidebar(sidebar_pane)
             if content_pane:
+                _dlog("layout repair: inferred content pane_id=" + content_pane)
                 tmux_utils.write_content_pane_id(state_dir, content_pane)
 
         if content_pane is None:
@@ -103,18 +137,26 @@ class HiveMindDaemon:
             # swap-pane has a stable target.
             content_pane = tmux_utils.create_content_placeholder_pane(sidebar_pane)
             if content_pane:
+                _dlog("layout repair: created placeholder content pane_id=" + content_pane)
                 tmux_utils.write_content_pane_id(state_dir, content_pane)
 
         if content_pane is None or content_pane == pane_id:
+            _dlog("layout repair: focusing selected pane_id=" + pane_id)
             tmux_utils.select_pane(pane_id)
             return
 
+        _dlog(
+            "layout repair: swapping content_pane_id="
+            + str(content_pane)
+            + " with selected pane_id="
+            + pane_id
+        )
         rc = tmux_utils.swap_panes(content_pane, pane_id)
         if rc == 0:
-            tmux_utils.write_content_pane_id(state_dir, pane_id)
             return
 
         # Fallback: at least focus the selected pane.
+        _dlog("layout repair: swap failed rc=" + str(rc) + "; focusing pane_id=" + pane_id)
         tmux_utils.select_pane(pane_id)
 
     @property

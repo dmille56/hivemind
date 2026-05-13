@@ -68,6 +68,20 @@ class TmuxTests(unittest.TestCase):
         ), mock.patch.object(tmux, "pane_current_command", return_value="bash"):
             self.assertFalse(tmux.pane_is_dead("%1"))
 
+    def test_discover_pane_by_title_searches_server_wide(self):
+        def fake_tmux(*args: str) -> subprocess.CompletedProcess[str]:
+            if args[0] == "list-panes":
+                return subprocess.CompletedProcess(
+                    args,
+                    0,
+                    stdout="%1 other\n%2 HiveMind sidebar\n%3 HiveMind content\n",
+                    stderr="",
+                )
+            self.fail(f"unexpected tmux call: {args}")
+
+        with mock.patch.object(tmux, "which", return_value="tmux"), mock.patch.object(tmux, "_tmux", side_effect=fake_tmux):
+            self.assertEqual(tmux.discover_pane_id_by_title("HiveMind sidebar"), "%2")
+
 
 if __name__ == "__main__":
     unittest.main()
