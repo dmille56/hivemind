@@ -13,6 +13,18 @@ from .protocol import format_relative_time, indicator_for_state, truncate
 from .tmux import current_pane_id
 
 
+PAIR_BORDER = 1
+PAIR_OVERLAY_TITLE = 2
+PAIR_OVERLAY_DESC = 3
+PAIR_OVERLAY_KEYCAP = 4
+PAIR_TAB_SELECTED = 5
+PAIR_TEXT = 6
+
+
+def _clamp_color_index(color: int) -> int:
+    return int(color)
+
+
 def _dlog(msg: str) -> None:
     # Opt-in debug logging: set HIVEMIND_DEBUG=1 to enable.
     if os.getenv("HIVEMIND_DEBUG") == "1":
@@ -30,15 +42,48 @@ def _ch(name: str, fallback: str) -> str:
         return fallback
 
 
-def _init_theme() -> None:
+def _init_theme(theme_name: str) -> None:
     if not curses.has_colors():
         return
+
     curses.start_color()
     curses.use_default_colors()
-    curses.init_pair(1, curses.COLOR_CYAN, -1)
-    curses.init_pair(2, curses.COLOR_BLACK, curses.COLOR_CYAN)
-    curses.init_pair(3, curses.COLOR_WHITE, -1)
-    curses.init_pair(4, curses.COLOR_BLACK, curses.COLOR_WHITE)
+
+    name = (theme_name or "default").strip().lower()
+
+    # curses supports a limited set of colors; these palettes aim for
+    # readability and a recognizable "vibe" rather than perfect matching.
+    themes: dict[str, dict[int, tuple[int, int]]] = {
+        "default": {
+            PAIR_BORDER: (curses.COLOR_CYAN, -1),
+            PAIR_OVERLAY_TITLE: (curses.COLOR_BLACK, curses.COLOR_CYAN),
+            PAIR_OVERLAY_DESC: (curses.COLOR_WHITE, -1),
+            PAIR_OVERLAY_KEYCAP: (curses.COLOR_BLACK, curses.COLOR_WHITE),
+            PAIR_TAB_SELECTED: (curses.COLOR_BLACK, curses.COLOR_CYAN),
+            PAIR_TEXT: (curses.COLOR_WHITE, -1),
+        },
+        "solarized-dark": {
+            PAIR_BORDER: (curses.COLOR_BLUE, -1),
+            PAIR_OVERLAY_TITLE: (curses.COLOR_BLACK, curses.COLOR_BLUE),
+            PAIR_OVERLAY_DESC: (curses.COLOR_YELLOW, -1),
+            PAIR_OVERLAY_KEYCAP: (curses.COLOR_BLACK, curses.COLOR_YELLOW),
+            PAIR_TAB_SELECTED: (curses.COLOR_YELLOW, curses.COLOR_BLUE),
+            PAIR_TEXT: (curses.COLOR_WHITE, -1),
+        },
+        "dracula": {
+            # Dracula accent is generally perceived as purple/blue in terminals.
+            PAIR_BORDER: (curses.COLOR_BLUE, -1),
+            PAIR_OVERLAY_TITLE: (curses.COLOR_BLACK, curses.COLOR_BLUE),
+            PAIR_OVERLAY_DESC: (curses.COLOR_CYAN, -1),
+            PAIR_OVERLAY_KEYCAP: (curses.COLOR_BLACK, curses.COLOR_CYAN),
+            PAIR_TAB_SELECTED: (curses.COLOR_BLACK, curses.COLOR_BLUE),
+            PAIR_TEXT: (curses.COLOR_WHITE, -1),
+        },
+    }
+
+    palette = themes.get(name) or themes["default"]
+    for pair_idx, (fg, bg) in palette.items():
+        curses.init_pair(pair_idx, _clamp_color_index(fg), bg)
 
 
 def _overlay_progress(state: dict, now: float) -> float:
@@ -168,13 +213,15 @@ def _render(stdscr, state: dict, animation_index: int, footer_status: str) -> No
     tab_top = 0
     tab_rows_rendered = 0
     tab_row_limit = max(0, height - 6)
+
+    selected_attr = curses.color_pair(PAIR_TAB_SELECTED) if curses.has_colors() else curses.A_REVERSE
     for index, tab in enumerate(tabs):
         tab_y = tab_top + index
         if tab_y >= tab_row_limit:
             break
 
         label = f" {tab['title']} [{indicator_for_state(tab['state'])}] "
-        attr = curses.A_REVERSE if index == active_index else curses.A_NORMAL
+        attr = selected_attr if index == active_index else curses.A_NORMAL
         if tab.get("state") == "stale":
             attr |= curses.A_BOLD
         elif tab.get("state") == "error":
@@ -215,12 +262,13 @@ def _render(stdscr, state: dict, animation_index: int, footer_status: str) -> No
     for row, line in enumerate(lines, start=middle_top):
         if row >= height - 6:
             break
-        stdscr.addstr(row, 1, truncate(line, max(0, width - 2)))
+        text_attr = curses.color_pair(PAIR_TEXT) if curses.has_colors() else 0
+        stdscr.addstr(row, 1, truncate(line, max(0, width - 2)), text_attr)
 
     footer_hint = "? help"
     footer_text = f"Press {footer_hint} | {footer_status}"
     footer_x = max(width - len(footer_text) - 2, 1)
-    footer_attr = curses.color_pair(1) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD
+    footer_attr = curses.color_pair(PAIR_BORDER) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD
     if height > 0:
         stdscr.addstr(height - 1, footer_x, footer_text[: max(0, width - footer_x - 1)], footer_attr)
 
@@ -270,17 +318,27 @@ def _render(stdscr, state: dict, animation_index: int, footer_status: str) -> No
             if row >= height:
                 continue
             if i == 0:
-                stdscr.addstr(row, start_col, corner_tl + horiz * max(0, overlay_width - 2) + corner_tr, curses.color_pair(1) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD)
+                stdscr.addstr(
+                    row,
+                    start_col,
+                    corner_tl + horiz * max(0, overlay_width - 2) + corner_tr,
+                    curses.color_pair(PAIR_BORDER) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD,
+                )
             elif i == overlay_height - 1:
-                stdscr.addstr(row, start_col, corner_bl + horiz * max(0, overlay_width - 2) + corner_br, curses.color_pair(1) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD)
+                stdscr.addstr(
+                    row,
+                    start_col,
+                    corner_bl + horiz * max(0, overlay_width - 2) + corner_br,
+                    curses.color_pair(PAIR_BORDER) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD,
+                )
             else:
-                stdscr.addstr(row, start_col, vert, curses.color_pair(1) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD)
-                stdscr.addstr(row, start_col + overlay_width - 1, vert, curses.color_pair(1) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD)
+                stdscr.addstr(row, start_col, vert, curses.color_pair(PAIR_BORDER) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD)
+                stdscr.addstr(row, start_col + overlay_width - 1, vert, curses.color_pair(PAIR_BORDER) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD)
                 stdscr.addstr(row, start_col + 1, " " * max(0, overlay_width - 2))
 
         if title_row < height:
             title_text = title.center(max(0, overlay_width - 2))[: max(0, overlay_width - 2)]
-            title_attr = (curses.color_pair(2) | curses.A_BOLD) if curses.has_colors() else curses.A_BOLD
+            title_attr = (curses.color_pair(PAIR_OVERLAY_TITLE) | curses.A_BOLD) if curses.has_colors() else curses.A_BOLD
             if overlay_progress < 1.0:
                 title_attr |= curses.A_DIM
             stdscr.addstr(title_row, start_col + 1, title_text, title_attr)
@@ -290,7 +348,7 @@ def _render(stdscr, state: dict, animation_index: int, footer_status: str) -> No
                 title_row + 1,
                 start_col + 2,
                 subtitle[: max(0, overlay_width - 4)],
-                (curses.color_pair(1) | curses.A_DIM) if curses.has_colors() else curses.A_DIM,
+                (curses.color_pair(PAIR_BORDER) | curses.A_DIM) if curses.has_colors() else curses.A_DIM,
             )
 
         for idx, (key, desc) in enumerate(overlay_rows[1: 1 + reveal_count], start=0):
@@ -299,11 +357,11 @@ def _render(stdscr, state: dict, animation_index: int, footer_status: str) -> No
                 break
             key_text = f" {key:<{key_width}} "
             desc_text = f" {desc}"
-            row_attr = (curses.color_pair(3) if curses.has_colors() else 0) | (curses.A_BOLD if idx == 0 else 0)
+            row_attr = (curses.color_pair(PAIR_OVERLAY_DESC) if curses.has_colors() else 0) | (curses.A_BOLD if idx == 0 else 0)
             if overlay_progress < 1.0:
                 row_attr |= curses.A_DIM
             if curses.has_colors():
-                stdscr.addstr(row, start_col + 2, key_text, curses.color_pair(4) | curses.A_BOLD)
+                stdscr.addstr(row, start_col + 2, key_text, curses.color_pair(PAIR_OVERLAY_KEYCAP) | curses.A_BOLD)
                 stdscr.addstr(row, start_col + 2 + len(key_text), desc_text[: max(0, overlay_width - 4 - len(key_text))], row_attr)
             else:
                 stdscr.addstr(row, start_col + 2, key_text + desc_text[: max(0, overlay_width - 4 - len(key_text))], row_attr)
@@ -332,10 +390,10 @@ def _render(stdscr, state: dict, animation_index: int, footer_status: str) -> No
     stdscr.refresh()
 
 
-def run_sidebar(socket_path: Path) -> None:
+def run_sidebar(socket_path: Path, theme_name: str = "default") -> None:
     def main(stdscr):
         curses.curs_set(0)
-        _init_theme()
+        _init_theme(theme_name)
         stdscr.keypad(True)
         stdscr.nodelay(True)
         animation_index = 0

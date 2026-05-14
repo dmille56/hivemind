@@ -33,6 +33,9 @@ class AppConfig:
     sidebar_width: int = 48
     stale_after_seconds: int = 300
     music_enabled: bool = True
+    # Theme name for the curses-based sidebar UI.
+    # Built-ins: default, solarized-dark, dracula.
+    sidebar_theme: str = "default"
     profiles: dict[str, ProfileConfig] = field(default_factory=dict)
 
     @property
@@ -96,6 +99,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         sidebar_width=int(data.get("sidebar_width", 48)),
         stale_after_seconds=int(data.get("stale_after_seconds", 300)),
         music_enabled=bool(data.get("music_enabled", True)),
+        sidebar_theme=str(data.get("sidebar_theme", "default")),
     )
 
     profiles = data.get("profiles", {}) or {}

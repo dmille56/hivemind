@@ -55,6 +55,16 @@ The default config uses:
 - `.pi-agent/` for Pi agent state
 - `assets/animations/default.json` for the placeholder animation
 
+### Sidebar Theme
+
+The sidebar UI is curses-based and can be themed with one of the built-in palettes.
+
+Edit `hivemind.toml` and set:
+
+```toml
+sidebar_theme = "default"        # or "solarized-dark" / "dracula"
+```
+
 ## Usage
 
 ### Start the sidebar

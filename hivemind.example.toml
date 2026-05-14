@@ -4,6 +4,7 @@ pi_config_dir = ".pi-agent"
 animation_path = "assets/animations/default.json"
 default_profile = "default"
 sidebar_width = 48
+sidebar_theme = "default"
 stale_after_seconds = 300
 music_enabled = true
 
