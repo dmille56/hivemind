@@ -8,6 +8,16 @@ import hivemind.tmux as tmux
 
 
 class TmuxTests(unittest.TestCase):
+    def test_generated_tmux_config_expands_session_and_pane_tokens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "hivemind.tmux"
+            tmux.write_tmux_config(path)
+            text = path.read_text(encoding="utf-8")
+
+        self.assertIn("run-shell -b", text)
+        self.assertNotIn("HM_TMUX_SESSION_ID", text)
+        self.assertNotIn("HM_TMUX_ANCHOR_PANE_ID", text)
+
     def test_toggle_closes_tracked_pane(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp)
@@ -15,7 +25,12 @@ class TmuxTests(unittest.TestCase):
 
             def fake_tmux(*args: str) -> subprocess.CompletedProcess[str]:
                 if args[0] == "display-message":
-                    return subprocess.CompletedProcess(args, 0, stdout="%12\n", stderr="")
+                    # #{pane_id} and #{session_id} are both queried.
+                    if args[-1] == "#{pane_id}":
+                        return subprocess.CompletedProcess(args, 0, stdout="%12\n", stderr="")
+                    if args[-1] == "#{session_id}":
+                        return subprocess.CompletedProcess(args, 0, stdout="S1\n", stderr="")
+                    return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
                 if args[0] == "kill-pane":
                     return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
                 self.fail(f"unexpected tmux call: {args}")
@@ -34,8 +49,12 @@ class TmuxTests(unittest.TestCase):
                 if args[0] == "list-panes":
                     return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
                 if args[0] == "display-message":
-                    # First call comes from current_pane_id() before the split.
-                    return subprocess.CompletedProcess(args, 0, stdout="%content\n", stderr="")
+                    # current_pane_id() and current_session_id() are both queried.
+                    if args[-1] == "#{pane_id}":
+                        return subprocess.CompletedProcess(args, 0, stdout="%content\n", stderr="")
+                    if args[-1] == "#{session_id}":
+                        return subprocess.CompletedProcess(args, 0, stdout="S1\n", stderr="")
+                    return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
                 if args[0] == "split-window":
                     split_args["args"] = args
                     return subprocess.CompletedProcess(args, 0, stdout="%99\n", stderr="")
@@ -74,7 +93,7 @@ class TmuxTests(unittest.TestCase):
                 return subprocess.CompletedProcess(
                     args,
                     0,
-                    stdout="%1 other\n%2 HiveMind sidebar\n%3 HiveMind content\n",
+                    stdout="%1 other S0\n%2 HiveMind sidebar S1\n%3 HiveMind content S1\n",
                     stderr="",
                 )
             self.fail(f"unexpected tmux call: {args}")

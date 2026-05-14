@@ -64,6 +64,10 @@ class HiveMindDaemon:
         # In the new layout this is an offscreen “parking” pane.
         self.agents_anchor_pane_id: str | None = None
 
+        # tmux session scope (injected by tmux wrapper). Used to avoid
+        # rediscovering panes in other tmux sessions when repairing layout.
+        self.session_id: str | None = os.environ.get("HM_TMUX_SESSION_ID")
+
     def _ensure_parking_anchor(self, anchor_pane_id: str | None) -> str:
         if self.agents_anchor_pane_id is not None:
             # Cached anchor can become stale after a pane/window collapse.
@@ -89,7 +93,9 @@ class HiveMindDaemon:
         if sidebar_pane is None:
             # sidebar.pane can go stale if the sidebar pane was recreated or
             # its pane id changed. Rediscover by title before giving up.
-            sidebar_pane = tmux_utils.discover_pane_id_by_title(tmux_utils.SIDEBAR_PANE_TITLE)
+            sidebar_pane = tmux_utils.discover_pane_id_by_title(
+                tmux_utils.SIDEBAR_PANE_TITLE, session_id=self.session_id
+            )
             if sidebar_pane:
                 _dlog("layout repair: rediscovered sidebar pane_id=" + sidebar_pane)
                 # Keep sidebar.pane in sync for future selections.
@@ -99,7 +105,11 @@ class HiveMindDaemon:
             # Try to recreate the sidebar if it exists but the id file drifted,
             # or if the sidebar pane was destroyed.
             _dlog("layout repair: recreating sidebar pane")
-            tmux_utils.toggle_sidebar_pane(self.config.sidebar_width, state_dir)
+            tmux_utils.toggle_sidebar_pane(
+                self.config.sidebar_width,
+                state_dir,
+                session_id=self.session_id,
+            )
             sidebar_pane = tmux_utils.read_sidebar_pane_id(state_dir)
 
         if sidebar_pane is None:

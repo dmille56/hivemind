@@ -26,8 +26,7 @@ def _tmux_cmd(args: list[str]) -> str:
         f'hm() {{ '
         f'if command -v hivemind >/dev/null 2>&1; then hivemind "$@"; '
         f'else nix run {repo} -- "$@"; fi; }}; '
-        # tmux will expand #{pane_id} at runtime.
-        f'HM_TMUX_ANCHOR_PANE_ID=#{{pane_id}} hm {arg_str}'
+        f'hm {arg_str}'
     )
     return "sh -lc " + shlex.quote(shell)
 
@@ -43,8 +42,7 @@ def _tmux_seq(commands: list[list[str]]) -> str:
         f'hm() {{ '
         f'if command -v hivemind >/dev/null 2>&1; then hivemind "$@"; '
         f'else nix run {repo} -- "$@"; fi; }}; '
-        # tmux will expand #{pane_id} at runtime.
-        f'HM_TMUX_ANCHOR_PANE_ID=#{{pane_id}} {arg_calls}'
+        f'{arg_calls}'
     )
     return "sh -lc " + shlex.quote(shell)
 
@@ -59,7 +57,7 @@ TMUX_CONFIG = f'''
 bind-key -T prefix h switch-client -T hivemind
 
 # HiveMind table: one keystroke after prefix + h.
-bind-key -T hivemind h run-shell -b "{_tmux_binding(_tmux_seq([['ctl', 'hints'], ['tmux', 'toggle']]))}"
+bind-key -T hivemind h run-shell -b "{_tmux_binding(_tmux_seq([['tmux', 'toggle'], ['ctl', 'hints']]))}"
 bind-key -T hivemind n run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'new']))}"
 bind-key -T hivemind x run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'delete']))}"
 bind-key -T hivemind , run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'prev']))}"
@@ -105,6 +103,19 @@ def current_pane_id() -> str | None:
         return None
     try:
         return _tmux_pane_id()
+    except Exception:
+        return None
+
+
+def current_session_id() -> str | None:
+    if which("tmux") is None:
+        return None
+    try:
+        res = _tmux("display-message", "-p", "#{session_id}")
+        if res.returncode != 0:
+            return None
+        session_id = (res.stdout or "").strip()
+        return session_id or None
     except Exception:
         return None
 
@@ -273,9 +284,16 @@ def pane_is_dead(pane_id: str) -> bool:
     return not pid_is_alive(pid)
 
 
-def toggle_sidebar_pane(width: int = 48, state_dir: Path | None = None) -> int:
+def toggle_sidebar_pane(
+    width: int = 48,
+    state_dir: Path | None = None,
+    session_id: str | None = None,
+) -> int:
     if which("tmux") is None:
         return 1
+
+    # Optional scoping to prevent cross-session pane discovery.
+    session_id = session_id or current_session_id()
 
     # The pane focused at the moment of toggling should remain the content pane.
     # When we open the sidebar, tmux will focus the new sidebar pane by default,
@@ -293,11 +311,14 @@ def toggle_sidebar_pane(width: int = 48, state_dir: Path | None = None) -> int:
         if state_dir is not None:
             _content_pane_path(state_dir).unlink(missing_ok=True)
 
-    panes = _tmux("list-panes", "-a", "-F", "#{pane_id} #{pane_title}")
+    panes = _tmux("list-panes", "-a", "-F", "#{pane_id} #{pane_title} #{session_id}")
     if panes.returncode == 0:
         for line in panes.stdout.splitlines():
-            candidate_id, _, title = line.partition(" ")
-            if title.strip() == SIDEBAR_PANE_TITLE:
+            left, _, pane_session = line.rpartition(" ")
+            if not pane_session:
+                continue
+            candidate_id, _, title = left.partition(" ")
+            if (session_id is None or pane_session.strip() == session_id) and title.strip() == SIDEBAR_PANE_TITLE:
                 if _tmux("kill-pane", "-t", candidate_id).returncode == 0:
                     _clear_sidebar_pane_id(state_dir)
                 return 0
@@ -497,14 +518,24 @@ def infer_content_pane_id_from_sidebar(sidebar_pane_id: str) -> str | None:
     return None
 
 
-def discover_pane_id_by_title(pane_title: str) -> str | None:
-    """Find a pane by its title anywhere on the tmux server."""
-    panes = _tmux("list-panes", "-a", "-F", "#{pane_id} #{pane_title}")
+def discover_pane_id_by_title(pane_title: str, session_id: str | None = None) -> str | None:
+    """Find a pane by its title.
+
+    If `session_id` is provided, restrict discovery to that tmux session.
+    """
+    panes = _tmux("list-panes", "-a", "-F", "#{pane_id} #{pane_title} #{session_id}")
     if panes.returncode != 0:
         return None
     for line in panes.stdout.splitlines():
-        pane_id, _, title = line.partition(" ")
-        if title.strip() == pane_title:
+        left, _, pane_session = line.rpartition(" ")
+        if not pane_session:
+            # Backward/defensive: older list-panes output shape.
+            pane_id, _, title = line.partition(" ")
+            if title.strip() == pane_title:
+                return pane_id
+            continue
+        pane_id, _, title = left.partition(" ")
+        if title.strip() == pane_title and (session_id is None or pane_session.strip() == session_id):
             return pane_id
     return None
 

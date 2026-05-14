@@ -15,7 +15,26 @@ from .config import load_config
 from .daemon import daemon_main, HiveMindDaemon
 from .sidebar import run_sidebar
 from .proctitle import set_process_title
-from .tmux import toggle_sidebar_pane, write_tmux_config
+from .tmux import current_pane_id, current_session_id, toggle_sidebar_pane, write_tmux_config
+
+
+def _tmux_session_id() -> str | None:
+    return os.environ.get("HM_TMUX_SESSION_ID") or current_session_id() or None
+
+
+def _tmux_anchor_pane_id() -> str | None:
+    return os.environ.get("HM_TMUX_ANCHOR_PANE_ID") or current_pane_id() or None
+
+
+def _load_config_scoped_to_tmux_session():
+    config = load_config()
+    session_id = _tmux_session_id()
+    if session_id:
+        # Namespace all state (pane id tracking, sessions, socket) per tmux
+        # session to avoid cross-session pane discovery collisions.
+        config.state_dir = config.state_dir / "tmux" / session_id
+        config.socket_path = config.state_dir / "socket"
+    return config
 
 
 def _is_running(socket_path: Path) -> bool:
@@ -28,6 +47,51 @@ def _is_running(socket_path: Path) -> bool:
         return True
     except OSError:
         return False
+
+
+def _pick_live_socket_or_error(deadline: float) -> tuple[Path | None, str | None]:
+    """Pick the single live daemon socket based on deterministic rules.
+
+    Returns (socket_path, error_message).
+    """
+
+    base_config = load_config()
+    session_id = _tmux_session_id()
+
+    while True:
+        if session_id:
+            scoped_socket = base_config.state_dir / "tmux" / session_id / "socket"
+            if _is_running(scoped_socket):
+                return scoped_socket, None
+            if time.monotonic() > deadline:
+                return None, "daemon not running; start with `hivemind sidebar`"
+            time.sleep(0.1)
+            continue
+
+        # Outside tmux: prefer tmux-scoped sockets first (the sidebar session
+        # you can actually see), and only use the unscoped socket if there
+        # isn't a live tmux-scoped daemon.
+        tmux_root = base_config.state_dir / "tmux"
+        live_tmux_sockets = [
+            sock
+            for sock in sorted(tmux_root.glob("*/socket"), key=lambda p: str(p))
+            if sock.exists() and _is_running(sock)
+        ]
+
+        if len(live_tmux_sockets) == 1:
+            return live_tmux_sockets[0], None
+        if len(live_tmux_sockets) > 1:
+            # Deterministic failure: don't guess which session to target.
+            sessions = [p.parent.name for p in live_tmux_sockets]
+            return None, f"ambiguous daemon; multiple live tmux sessions: {', '.join(sessions)}"
+
+        # No live tmux-scoped daemon; fall back to the unscoped socket.
+        if _is_running(base_config.socket_path):
+            return base_config.socket_path, None
+
+        if time.monotonic() > deadline:
+            return None, "daemon not running; start with `hivemind sidebar`"
+        time.sleep(0.1)
 
 
 def _lock_payload(lock_path: Path) -> dict | None:
@@ -117,7 +181,7 @@ def _daemon_debug_state(config) -> dict:
 
 
 def _ensure_daemon_detached() -> None:
-    config = load_config()
+    config = _load_config_scoped_to_tmux_session()
     lock_path = _daemon_lock_path(config)
     if _is_running(config.socket_path) or _daemon_lock_is_live(lock_path):
         return
@@ -142,19 +206,13 @@ def _ensure_daemon_detached() -> None:
 def _send_command(command: str, payload: dict | None = None) -> dict:
     import socket
 
-    config = load_config()
-    if not _is_running(config.socket_path):
-        _ensure_daemon_detached()
+    deadline = time.monotonic() + 10
+    socket_path, err = _pick_live_socket_or_error(deadline)
+    if err is not None or socket_path is None:
+        return {"ok": False, "error": err or "daemon not running; start with `hivemind sidebar`"}
+
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        deadline = time.monotonic() + 10
-        while True:
-            try:
-                client.connect(str(config.socket_path))
-                break
-            except OSError:
-                if time.monotonic() > deadline:
-                    raise
-                time.sleep(0.1)
+        client.connect(str(socket_path))
         client.sendall((json.dumps({"command": command, "payload": payload or {}}) + "\n").encode("utf-8"))
         data = client.makefile("r", encoding="utf-8").readline()
         return json.loads(data)
@@ -204,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "daemon":
         set_process_title("hivemind-daemon")
-        config = load_config()
+        config = _load_config_scoped_to_tmux_session()
         if _is_running(config.socket_path):
             return 0
         asyncio.run(daemon_main(config))
@@ -212,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "sidebar":
         set_process_title("hivemind-sidebar")
-        config = load_config()
+        config = _load_config_scoped_to_tmux_session()
         _ensure_daemon_detached()
         run_sidebar(config.socket_path)
         return 0
@@ -225,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
             print(path)
             return 0
         if args.ctl_command == "debug":
-            config = load_config()
+            config = _load_config_scoped_to_tmux_session()
             print(json.dumps(_daemon_debug_state(config), indent=2, sort_keys=True))
             return 0
 
@@ -235,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.ctl_command == "prompt":
             payload = {"message": args.message}
         elif args.ctl_command == "new":
-            anchor = os.environ.get("HM_TMUX_ANCHOR_PANE_ID")
+            anchor = _tmux_anchor_pane_id()
             if anchor:
                 payload = {"anchor_pane_id": anchor}
         response = _send_command(args.ctl_command, payload)
@@ -247,9 +305,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "tmux":
         if args.tmux_command == "toggle":
-            config = load_config()
-            _ensure_daemon_detached()
-            return toggle_sidebar_pane(config.sidebar_width, config.state_dir)
+            config = _load_config_scoped_to_tmux_session()
+            return toggle_sidebar_pane(config.sidebar_width, config.state_dir, session_id=_tmux_session_id())
         if args.tmux_command == "config":
             path = Path(args.path)
             path.parent.mkdir(parents=True, exist_ok=True)
