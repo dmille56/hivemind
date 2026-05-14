@@ -162,21 +162,28 @@ def _render(stdscr, state: dict, animation_index: int, footer_status: str) -> No
     height, width = stdscr.getmaxyx()
     tabs = state.get("tabs", [])
     active_index = state.get("active_index", 0)
-    top = 0
-    x = 0
+
+    # Render tabs vertically (one tab per row). Keep a gap before the details
+    # block and avoid drawing over the bottom animation area.
+    tab_top = 0
+    tab_rows_rendered = 0
+    tab_row_limit = max(0, height - 6)
     for index, tab in enumerate(tabs):
-        label = f" {tab['title']} [{indicator_for_state(tab['state'])}] "
-        if x + len(label) >= width:
+        tab_y = tab_top + index
+        if tab_y >= tab_row_limit:
             break
+
+        label = f" {tab['title']} [{indicator_for_state(tab['state'])}] "
         attr = curses.A_REVERSE if index == active_index else curses.A_NORMAL
         if tab.get("state") == "stale":
             attr |= curses.A_BOLD
         elif tab.get("state") == "error":
             attr |= curses.A_UNDERLINE
-        stdscr.addstr(top, x, label, attr)
-        x += len(label)
 
-    middle_top = 2
+        stdscr.addstr(tab_y, 0, truncate(label, max(0, width - 1)), attr)
+        tab_rows_rendered += 1
+
+    middle_top = tab_rows_rendered + 2
     if tabs:
         tab = tabs[min(active_index, len(tabs) - 1)]
         model = tab.get("model") or "-"
