@@ -2,7 +2,7 @@
 
 HiveMind is a tmux sidebar controller for Pi coding agents.
 
-It manages agent tabs, shows status indicators, plays sounds, and renders a looped animation area in the sidebar.
+It manages agent tabs, shows status indicators, plays sounds, and renders an embedded milli terminal in the sidebar, with a fallback ASCII panel when milli is unavailable.
 
 ## Features
 
@@ -10,7 +10,7 @@ It manages agent tabs, shows status indicators, plays sounds, and renders a loop
 - Pi RPC agent per tab
 - status indicators for busy, idle, new, stale, requesting permissions, and error states
 - keybindings for tab management and sidebar toggling
-- profile-based sounds and animation assets
+- profile-based sounds and animation assets for the sidebar panel
 - optional background music
 - per-tab model, session, and last-event metadata in the sidebar
 
@@ -19,6 +19,7 @@ It manages agent tabs, shows status indicators, plays sounds, and renders a loop
 - Python 3.13+
 - `tmux` 3.6+
 - `pi` on your `PATH`
+- `milli` on your `PATH` for the rich sidebar panel, or a configured `milli_binary` override
 - optional audio player: `mpv`, `ffplay`, `paplay`, or `aplay`
 
 ## Install
@@ -53,7 +54,7 @@ The default config uses:
 
 - `.hivemind/` for local runtime state
 - `.pi-agent/` for Pi agent state
-- `assets/animations/default.json` for the placeholder animation
+- `assets/animations/ai_genie.milli` for the rich sidebar animation; the sidebar falls back to the existing ASCII/JSON animation path when milli is missing
 
 ### Sidebar Theme
 
@@ -164,9 +165,9 @@ tests/               Unit tests
 This repo currently contains the MVP scaffold:
 
 - daemon and tab state management
-- curses sidebar renderer
+- curses sidebar renderer with embedded terminal playback
 - tmux control helpers
 - sound hooks
-- basic animation playback
+- milli-backed sidebar animation with ASCII fallback
 
 The next major step is deeper Pi event streaming and richer sidebar interactivity.

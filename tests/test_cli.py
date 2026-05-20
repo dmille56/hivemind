@@ -70,6 +70,22 @@ class CliTests(unittest.TestCase):
         with mock.patch("hivemind.cli._send_command", return_value={"ok": True, "state": {}}):
             self.assertEqual(main(["ctl", "music-toggle"]), 0)
 
+    def test_sidebar_command_passes_runtime_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = AppConfig(
+                root_dir=root,
+                state_dir=root / ".hivemind",
+                socket_path=root / ".hivemind" / "socket",
+                pi_config_dir=root / ".pi-agent",
+                profiles={"default": ProfileConfig(name="default")},
+            )
+            with mock.patch("hivemind.cli._load_config_scoped_to_tmux_session", return_value=config), mock.patch(
+                "hivemind.cli._ensure_daemon_detached"
+            ), mock.patch("hivemind.cli.run_sidebar") as run_sidebar:
+                self.assertEqual(main(["sidebar"]), 0)
+                run_sidebar.assert_called_once_with(config)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,8 @@
 state_dir = ".hivemind"
 socket_path = ".hivemind/socket"
 pi_config_dir = ".pi-agent"
-animation_path = "assets/animations/default.json"
+animation_path = "assets/animations/ai_genie.milli"
+# milli_binary = "/absolute/path/to/milli"
 default_profile = "default"
 sidebar_width = 48
 sidebar_theme = "default"
@@ -13,4 +14,4 @@ title = "default"
 model = "gpt-5.4-nano"
 provider = "openai"
 sounds_enabled = true
-animation_path = "assets/animations/default.json"
+animation_path = "assets/animations/ai_genie.milli"

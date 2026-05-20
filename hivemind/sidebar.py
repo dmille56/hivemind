@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import curses
 import json
-import socket
-import time
-from pathlib import Path
-import threading
 import os
+from dataclasses import dataclass, field
+from pathlib import Path
+import socket
 import sys
+import threading
+import time
 
+from .config import AppConfig
+from .embedded_terminal import EmbeddedTerminal, build_milli_play_command
 from .protocol import format_relative_time, indicator_for_state, truncate
-from .tmux import current_pane_id
 
 
 PAIR_BORDER = 1
@@ -42,8 +44,15 @@ def _ch(name: str, fallback: str) -> str:
         return fallback
 
 
+def _has_colors() -> bool:
+    try:
+        return curses.has_colors()
+    except curses.error:
+        return False
+
+
 def _init_theme(theme_name: str) -> None:
-    if not curses.has_colors():
+    if not _has_colors():
         return
 
     curses.start_color()
@@ -172,6 +181,122 @@ def _sidebar_key_action(key: int) -> tuple[str, str | None, dict | None, bool]:
     return key_name, None, None, False
 
 
+def _active_tab(state: dict) -> dict | None:
+    tabs = state.get("tabs") or []
+    if not tabs:
+        return None
+    active_index = int(state.get("active_index", 0) or 0)
+    active_index = max(0, min(active_index, len(tabs) - 1))
+    tab = tabs[active_index]
+    return tab if isinstance(tab, dict) else None
+
+
+def _clamp_dimension(desired: int, available: int, minimum: int, maximum: int) -> int:
+    if available <= 0:
+        return 0
+    value = max(minimum, desired)
+    return max(1, min(value, maximum, available))
+
+
+def _panel_geometry(height: int, width: int) -> tuple[int, int, int, int, int, int]:
+    panel_height = _clamp_dimension(max(1, height // 3), max(1, height - 1), 8, 14)
+    panel_width = _clamp_dimension(max(1, width - 2), max(1, width - 2), 20, 60)
+    top = max(height - panel_height - 1, 0)
+    left = max((width - panel_width) // 2, 0)
+    inner_height = max(0, panel_height - 2)
+    inner_width = max(0, panel_width - 2)
+    return top, left, panel_height, panel_width, inner_height, inner_width
+
+
+def _draw_fallback_animation(window, state: dict, frame_index: int) -> None:
+    anim = state.get("animation", {}) if isinstance(state, dict) else {}
+    frames = anim.get("frames", []) if isinstance(anim, dict) else []
+    if frames:
+        frame = frames[frame_index % len(frames)]
+        art = frame.get("lines", []) if isinstance(frame, dict) else []
+    else:
+        art = ["(no animation)"]
+    height, width = window.getmaxyx()
+    window.erase()
+    if height <= 0 or width <= 0 or not art:
+        return
+    art_height = min(len(art), height)
+    art_width = min(max(len(line) for line in art), width)
+    top = max((height - art_height) // 2, 0)
+    left = max((width - art_width) // 2, 0)
+    text_attr = curses.color_pair(PAIR_TEXT) if _has_colors() else 0
+    for row_offset, line in enumerate(art[:art_height]):
+        row = top + row_offset
+        if row >= height:
+            break
+        try:
+            window.addstr(row, left, line[:art_width].ljust(art_width), text_attr)
+        except curses.error:
+            pass
+
+
+@dataclass
+class _BottomWidgetController:
+    config: AppConfig
+    terminal: EmbeddedTerminal = field(default_factory=lambda: EmbeddedTerminal(1, 1))
+    desired_signature: tuple[str, ...] | None = None
+    running_signature: tuple[str, ...] | None = None
+    failed_signature: tuple[str, ...] | None = None
+
+    def _command(self, state: dict) -> tuple[tuple[str, ...] | None, list[str] | None]:
+        tab = _active_tab(state)
+        profile_name = tab.get("profile") if tab else None
+        command = build_milli_play_command(self.config, profile_name)
+        signature = tuple(command) if command else None
+        return signature, command
+
+    def sync(self, state: dict, rows: int, cols: int) -> bool:
+        self.terminal.resize(rows, cols)
+        signature, command = self._command(state)
+        if signature != self.desired_signature:
+            self.terminal.stop()
+            self.desired_signature = signature
+            self.running_signature = None
+            self.failed_signature = None
+
+        if command is None:
+            self.terminal.stop()
+            self.desired_signature = None
+            self.running_signature = None
+            self.failed_signature = None
+            return False
+
+        if self.terminal.is_running:
+            self.running_signature = signature
+            return True
+
+        if self.running_signature == signature:
+            self.failed_signature = signature
+            self.running_signature = None
+            self.terminal.stop()
+            return False
+
+        if self.failed_signature == signature:
+            return False
+
+        if self.terminal.start(command, cwd=self.config.root_dir):
+            self.running_signature = signature
+            self.terminal.resize(rows, cols)
+            return True
+
+        self.failed_signature = signature
+        return False
+
+    def render(self, window, state: dict, frame_index: int) -> None:
+        if self.terminal.is_running:
+            self.terminal.render(window)
+        else:
+            _draw_fallback_animation(window, state, frame_index)
+
+    def stop(self) -> None:
+        self.terminal.stop()
+
+
 def _watch(socket_path: Path, state_box: dict, stop_event: threading.Event) -> None:
     while not stop_event.is_set():
         try:
@@ -202,17 +327,38 @@ def _watch(socket_path: Path, state_box: dict, stop_event: threading.Event) -> N
             time.sleep(0.2)
 
 
-def _render(stdscr, state: dict, animation_index: int, footer_status: str) -> None:
+def _render(stdscr, state: dict, footer_status: str, bottom_widget: _BottomWidgetController, fallback_frame_index: int) -> None:
     stdscr.erase()
     height, width = stdscr.getmaxyx()
     tabs = state.get("tabs", [])
     active_index = state.get("active_index", 0)
 
+    top, left, panel_height, panel_width, inner_height, inner_width = _panel_geometry(height, width)
+    panel = None
+    inner = None
+    if panel_height > 0 and panel_width > 0:
+        panel = stdscr.derwin(panel_height, panel_width, top, left)
+        border_attr = curses.color_pair(PAIR_BORDER) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD
+        try:
+            panel.attrset(border_attr)
+        except curses.error:
+            pass
+        if panel_height >= 2 and panel_width >= 2:
+            try:
+                panel.box()
+            except curses.error:
+                pass
+        if inner_height > 0 and inner_width > 0:
+            try:
+                inner = panel.derwin(inner_height, inner_width, 1, 1)
+            except curses.error:
+                inner = None
+
     # Render tabs vertically (one tab per row). Keep a gap before the details
-    # block and avoid drawing over the bottom animation area.
+    # block and avoid drawing over the bottom terminal area.
     tab_top = 0
     tab_rows_rendered = 0
-    tab_row_limit = max(0, height - 6)
+    tab_row_limit = max(0, top - 1)
 
     selected_attr = curses.color_pair(PAIR_TAB_SELECTED) if curses.has_colors() else curses.A_REVERSE
     for index, tab in enumerate(tabs):
@@ -260,9 +406,9 @@ def _render(stdscr, state: dict, animation_index: int, footer_status: str) -> No
         lines.insert(2, "Stale: attention needed")
 
     for row, line in enumerate(lines, start=middle_top):
-        if row >= height - 6:
+        if row >= max(0, top - 1):
             break
-        text_attr = curses.color_pair(PAIR_TEXT) if curses.has_colors() else 0
+        text_attr = curses.color_pair(PAIR_TEXT) if _has_colors() else 0
         stdscr.addstr(row, 1, truncate(line, max(0, width - 2)), text_attr)
 
     footer_hint = "? help"
@@ -271,6 +417,12 @@ def _render(stdscr, state: dict, animation_index: int, footer_status: str) -> No
     footer_attr = curses.color_pair(PAIR_BORDER) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD
     if height > 0:
         stdscr.addstr(height - 1, footer_x, footer_text[: max(0, width - footer_x - 1)], footer_attr)
+
+    if panel is not None:
+        widget_window = inner if inner is not None else panel
+        widget_rows, widget_cols = widget_window.getmaxyx()
+        bottom_widget.sync(state, max(1, widget_rows), max(1, widget_cols))
+        bottom_widget.render(widget_window, state, fallback_frame_index)
 
     overlay_progress = _overlay_progress(state, time.time())
     if overlay_progress > 0.0:
@@ -366,66 +518,57 @@ def _render(stdscr, state: dict, animation_index: int, footer_status: str) -> No
             else:
                 stdscr.addstr(row, start_col + 2, key_text + desc_text[: max(0, overlay_width - 4 - len(key_text))], row_attr)
 
-    anim = state.get("animation", {})
-    frames = anim.get("frames", [])
-    if frames:
-        frame = frames[animation_index % len(frames)]
-        art = frame.get("lines", [])
-    else:
-        art = ["(no animation)"]
-    box_height = min(len(art) + 2, 8)
-    box_width = min(max(len(line) for line in art) + 2, width - 2) if art else 20
-    start_row = max(height - box_height - 1, 0)
-    start_col = max((width - box_width) // 2, 0)
-    for i in range(box_height):
-        row = start_row + i
-        if row >= height:
-            continue
-        if i == 0 or i == box_height - 1:
-            stdscr.addstr(row, start_col, "+" + "-" * max(0, box_width - 2) + "+")
-        else:
-            inner = art[i - 1] if i - 1 < len(art) else ""
-            stdscr.addstr(row, start_col, "|" + inner.ljust(max(0, box_width - 2))[: max(0, box_width - 2)] + "|")
-
     stdscr.refresh()
 
 
-def run_sidebar(socket_path: Path, theme_name: str = "default") -> None:
+def run_sidebar(config: AppConfig) -> None:
     def main(stdscr):
         curses.curs_set(0)
-        _init_theme(theme_name)
+        _init_theme(config.sidebar_theme)
         stdscr.keypad(True)
         stdscr.nodelay(True)
-        animation_index = 0
-        initial = _rpc(socket_path, "state", timeout=0.5)
+        initial = _rpc(config.socket_path, "state", timeout=0.5)
         state_box = {"state": (initial or {}).get("state", {})}
         stop_event = threading.Event()
-        watcher = threading.Thread(target=_watch, args=(socket_path, state_box, stop_event), daemon=True)
+        watcher = threading.Thread(target=_watch, args=(config.socket_path, state_box, stop_event), daemon=True)
         watcher.start()
+        bottom_widget = _BottomWidgetController(config)
+        fallback_frame_index = 0
         footer_status = "key:- rpc:idle watch:on"
-        while True:
-            try:
-                key = stdscr.getch()
-            except curses.error:
-                key = -1
-            key_name = "-"
-            if key == ord("q"):
-                break
-            key_name, command, payload, ignore = _sidebar_key_action(key)
-            if ignore:
-                continue
-            if command == "new":
-                payload = payload or {}
-            if command is not None:
-                _, footer_status = _rpc_status(socket_path, command, payload)
-            elif key != -1:
-                footer_status = f"key:{key_name} ignored"
-            if key_name != "-" and not footer_status.startswith("key:"):
-                footer_status = f"key:{key_name} | {footer_status}"
-            state = state_box["state"]
-            _render(stdscr, state, animation_index, footer_status)
-            animation_index += 1
-            time.sleep(0.15)
-        stop_event.set()
+        try:
+            while True:
+                try:
+                    key = stdscr.getch()
+                except curses.error:
+                    key = -1
+
+                key_name = "-"
+                if key == ord("q"):
+                    break
+                if key == curses.KEY_RESIZE:
+                    key_name = "resize"
+                    footer_status = f"key:{key_name}"
+                else:
+                    key_name, command, payload, ignore = _sidebar_key_action(key)
+                    if ignore:
+                        continue
+                    if command == "new":
+                        payload = payload or {}
+                    if command is not None:
+                        _, footer_status = _rpc_status(config.socket_path, command, payload)
+                    elif key != -1:
+                        footer_status = f"key:{key_name} ignored"
+                    if key_name != "-" and not footer_status.startswith("key:"):
+                        footer_status = f"key:{key_name} | {footer_status}"
+
+                state = state_box["state"]
+                _render(stdscr, state, footer_status, bottom_widget, fallback_frame_index)
+                if not bottom_widget.terminal.is_running:
+                    fallback_frame_index += 1
+                time.sleep(0.15)
+        finally:
+            stop_event.set()
+            bottom_widget.stop()
+            watcher.join(timeout=0.5)
 
     curses.wrapper(main)

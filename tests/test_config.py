@@ -21,6 +21,16 @@ class ConfigTests(unittest.TestCase):
             finally:
                 os.chdir(cwd)
 
+    def test_load_milli_binary_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config_path = root / "hivemind.toml"
+            config_path.write_text('milli_binary = "tools/milli"\n', encoding="utf-8")
+
+            config = load_config(config_path)
+
+            self.assertEqual(config.milli_binary, "tools/milli")
+
 
 if __name__ == "__main__":
     unittest.main()

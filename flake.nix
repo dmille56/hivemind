@@ -27,6 +27,7 @@
 
           propagatedBuildInputs = [
             python.pkgs.setproctitle
+            python.pkgs.pyte
           ];
 
           nativeBuildInputs = [
@@ -43,6 +44,7 @@
 
         devPython = python.withPackages (ps: [
           ps.setproctitle
+          ps.pyte
         ]);
       in {
         packages.default = hivemindApp;

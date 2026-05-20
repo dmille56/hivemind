@@ -29,6 +29,7 @@ class AppConfig:
     socket_path: Path
     pi_config_dir: Path
     animation_path: Path | None = None
+    milli_binary: str | None = None
     default_profile: str = "default"
     sidebar_width: int = 48
     stale_after_seconds: int = 300
@@ -95,6 +96,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         socket_path=socket_path,
         pi_config_dir=pi_config_dir,
         animation_path=_resolve_path(base_dir, data.get("animation_path")),
+        milli_binary=str(data.get("milli_binary")) if data.get("milli_binary") is not None else None,
         default_profile=data.get("default_profile", "default"),
         sidebar_width=int(data.get("sidebar_width", 48)),
         stale_after_seconds=int(data.get("stale_after_seconds", 300)),

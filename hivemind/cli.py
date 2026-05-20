@@ -272,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
         set_process_title("hivemind-sidebar")
         config = _load_config_scoped_to_tmux_session()
         _ensure_daemon_detached()
-        run_sidebar(config.socket_path, theme_name=config.sidebar_theme)
+        run_sidebar(config)
         return 0
 
     if args.command == "ctl":
