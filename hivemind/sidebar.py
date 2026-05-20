@@ -64,29 +64,29 @@ def _init_theme(theme_name: str) -> None:
     # readability and a recognizable "vibe" rather than perfect matching.
     themes: dict[str, dict[int, tuple[int, int]]] = {
         "default": {
-            PAIR_BORDER: (curses.COLOR_CYAN, -1),
+            PAIR_BORDER: (curses.COLOR_CYAN, curses.COLOR_BLACK),
             PAIR_OVERLAY_TITLE: (curses.COLOR_BLACK, curses.COLOR_CYAN),
-            PAIR_OVERLAY_DESC: (curses.COLOR_WHITE, -1),
+            PAIR_OVERLAY_DESC: (curses.COLOR_WHITE, curses.COLOR_BLACK),
             PAIR_OVERLAY_KEYCAP: (curses.COLOR_BLACK, curses.COLOR_WHITE),
             PAIR_TAB_SELECTED: (curses.COLOR_BLACK, curses.COLOR_CYAN),
-            PAIR_TEXT: (curses.COLOR_WHITE, -1),
+            PAIR_TEXT: (curses.COLOR_WHITE, curses.COLOR_BLACK),
         },
         "solarized-dark": {
-            PAIR_BORDER: (curses.COLOR_BLUE, -1),
+            PAIR_BORDER: (curses.COLOR_BLUE, curses.COLOR_BLACK),
             PAIR_OVERLAY_TITLE: (curses.COLOR_BLACK, curses.COLOR_BLUE),
-            PAIR_OVERLAY_DESC: (curses.COLOR_YELLOW, -1),
+            PAIR_OVERLAY_DESC: (curses.COLOR_YELLOW, curses.COLOR_BLACK),
             PAIR_OVERLAY_KEYCAP: (curses.COLOR_BLACK, curses.COLOR_YELLOW),
             PAIR_TAB_SELECTED: (curses.COLOR_YELLOW, curses.COLOR_BLUE),
-            PAIR_TEXT: (curses.COLOR_WHITE, -1),
+            PAIR_TEXT: (curses.COLOR_WHITE, curses.COLOR_BLACK),
         },
         "dracula": {
             # Dracula accent is generally perceived as purple/blue in terminals.
-            PAIR_BORDER: (curses.COLOR_BLUE, -1),
+            PAIR_BORDER: (curses.COLOR_BLUE, curses.COLOR_BLACK),
             PAIR_OVERLAY_TITLE: (curses.COLOR_BLACK, curses.COLOR_BLUE),
-            PAIR_OVERLAY_DESC: (curses.COLOR_CYAN, -1),
+            PAIR_OVERLAY_DESC: (curses.COLOR_CYAN, curses.COLOR_BLACK),
             PAIR_OVERLAY_KEYCAP: (curses.COLOR_BLACK, curses.COLOR_CYAN),
             PAIR_TAB_SELECTED: (curses.COLOR_BLACK, curses.COLOR_BLUE),
-            PAIR_TEXT: (curses.COLOR_WHITE, -1),
+            PAIR_TEXT: (curses.COLOR_WHITE, curses.COLOR_BLACK),
         },
     }
 

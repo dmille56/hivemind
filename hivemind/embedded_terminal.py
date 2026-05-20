@@ -6,6 +6,7 @@ import curses
 import errno
 import fcntl
 import os
+import sys
 import pty
 import select
 import shutil
@@ -52,6 +53,17 @@ def _curses_has_colors() -> bool:
         return curses.has_colors()
     except curses.error:
         return False
+
+
+_SIDEBAR_PAIR_SAFE_MIN = 20
+_DEFAULT_FG = getattr(curses, "COLOR_WHITE", 7)
+_DEFAULT_BG = getattr(curses, "COLOR_BLACK", 0)
+
+
+def _dlog(msg: str) -> None:
+    # Opt-in debug logging: set HIVEMIND_DEBUG=1 to enable.
+    if os.getenv("HIVEMIND_DEBUG") == "1":
+        print(f"[hivemind embedded_terminal] {msg}", file=sys.stderr, flush=True)
 
 
 def _parse_rgb_string(value: str) -> tuple[int, int, int] | None:
@@ -112,11 +124,15 @@ def _rgb_distance_sq(left: tuple[int, int, int], right: tuple[int, int, int]) ->
     return sum((l - r) * (l - r) for l, r in zip(left, right, strict=True))
 
 
-def _color_value_to_curses(value: Any) -> tuple[int | None, bool]:
-    """Map a pyte color value to a curses color index plus a brightness hint."""
+def _color_value_to_curses(value: Any, *, default: int) -> tuple[int, bool]:
+    """Map a pyte color value to a curses color index plus a brightness hint.
+
+    This intentionally never returns a "default"/"unset" color (i.e. it never
+    yields curses -1). That avoids theme clobbering on Alacritty+tmux.
+    """
 
     if value is None or value == "default":
-        return None, False
+        return default, False
 
     rgb: tuple[int, int, int] | None = None
     bright = False
@@ -146,7 +162,7 @@ def _color_value_to_curses(value: Any) -> tuple[int | None, bool]:
             rgb = _parse_rgb_string(key)
 
     if rgb is None:
-        return None, False
+        return default, False
 
     nearest = min(_BASIC_RGB, key=lambda name: _rgb_distance_sq(rgb, _BASIC_RGB[name]))
     return _COLOR_NAME_TO_CURSES[nearest], bright or (sum(rgb) / 3.0 >= 180)
@@ -201,8 +217,10 @@ class EmbeddedTerminal:
         self._reader: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._lock = threading.RLock()
-        self._pair_cache: dict[tuple[int | None, int | None], int] = {}
-        self._next_pair = 1
+        self._pair_cache: dict[tuple[int, int], int] = {}
+        # Embedded-terminal color pairs must not collide with sidebar theme
+        # pairs (which use low IDs like 1..6). We reserve 1..19.
+        self._next_pair = _SIDEBAR_PAIR_SAFE_MIN
         self._colors_ready = False
 
     @property
@@ -218,12 +236,11 @@ class EmbeddedTerminal:
             return
         try:
             curses.start_color()
-            curses.use_default_colors()
         except curses.error:
             return
         self._colors_ready = True
 
-    def _color_pair(self, fg: int | None, bg: int | None) -> int:
+    def _color_pair(self, fg: int, bg: int) -> int:
         if not _curses_has_colors():
             return 0
         key = (fg, bg)
@@ -235,16 +252,20 @@ class EmbeddedTerminal:
             return 0
         pair = self._next_pair
         self._next_pair += 1
+
+        if pair < _SIDEBAR_PAIR_SAFE_MIN:
+            _dlog(f"WARNING: embedded terminal allocating color pair id {pair} (reserved < {_SIDEBAR_PAIR_SAFE_MIN})")
+
         try:
-            curses.init_pair(pair, -1 if fg is None else fg, -1 if bg is None else bg)
+            curses.init_pair(pair, fg, bg)
         except curses.error:
             return 0
         self._pair_cache[key] = pair
         return pair
 
     def _cell_attr(self, cell: Any) -> int:
-        fg, fg_bright = _color_value_to_curses(getattr(cell, "fg", "default"))
-        bg, bg_bright = _color_value_to_curses(getattr(cell, "bg", "default"))
+        fg, fg_bright = _color_value_to_curses(getattr(cell, "fg", "default"), default=_DEFAULT_FG)
+        bg, bg_bright = _color_value_to_curses(getattr(cell, "bg", "default"), default=_DEFAULT_BG)
         reverse = bool(getattr(cell, "reverse", False))
         if reverse:
             fg, bg = bg, fg
@@ -279,6 +300,10 @@ class EmbeddedTerminal:
         if not command:
             return False
         self.stop()
+        # Reset per-run pair allocation so we never drift into the sidebar range.
+        self._pair_cache = {}
+        self._next_pair = _SIDEBAR_PAIR_SAFE_MIN
+        _dlog(f"pair allocator start offset = {_SIDEBAR_PAIR_SAFE_MIN}")
         self._stop_event = threading.Event()
         with self._lock:
             self._screen = pyte.Screen(self.columns, self.rows)
@@ -413,12 +438,32 @@ class EmbeddedTerminal:
                 self._stream.feed(data)
 
     def render(self, window) -> None:
+        """Render the captured terminal screen into a curses window.
+
+        This deliberately fills the widget rectangle (background + spaces)
+        before drawing glyph cells, so stale artifacts cannot remain when the
+        terminal updates.
+        """
+
         with self._lock:
             self._ensure_colors_ready()
             height, width = window.getmaxyx()
             window.erase()
             rows = min(height, self.rows)
             cols = min(width, self.columns)
+            if rows <= 0 or cols <= 0:
+                return
+
+            default_attr = self._cell_attr(self._screen.default_char)
+
+            # Fill the whole region with the background.
+            for y in range(rows):
+                try:
+                    window.addstr(y, 0, " " * cols, default_attr)
+                except curses.error:
+                    pass
+
+            # Draw the glyph cells on top.
             for y in range(rows):
                 row = self._screen.buffer.get(y, {})
                 for x in range(cols):

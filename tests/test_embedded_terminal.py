@@ -190,6 +190,43 @@ class EmbeddedTerminalTests(unittest.TestCase):
                 self.assertEqual(fake.cells[(0, 0)][0], "R")
                 self.assertNotEqual(fake.cells[(0, 0)][1], 0)
 
+    def test_pair_allocation_reserved_range_and_explicit_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "sleep.py"
+            script.write_text("import time; time.sleep(0.2)", encoding="utf-8")
+
+            terminal = EmbeddedTerminal(2, 10)
+            self.assertTrue(terminal.start([sys.executable, str(script)]))
+            self.addCleanup(terminal.stop)
+
+            init_calls: list[tuple[int, int, int]] = []
+
+            def init_pair(pair: int, fg: int, bg: int):
+                init_calls.append((pair, fg, bg))
+
+            with mock.patch("hivemind.embedded_terminal.curses.has_colors", return_value=True), mock.patch(
+                "hivemind.embedded_terminal.curses.start_color"
+            ), mock.patch(
+                "hivemind.embedded_terminal.curses.init_pair",
+                side_effect=init_pair,
+            ), mock.patch(
+                "hivemind.embedded_terminal.curses.color_pair", side_effect=lambda pair: pair << 8
+            ), mock.patch(
+                "hivemind.embedded_terminal.curses.COLOR_PAIRS", 64, create=True
+            ):
+                fake = FakeWindow(2, 10)
+                terminal.render(fake)
+
+            self.assertTrue(init_calls, "Expected curses.init_pair calls during render")
+            pairs = [pair for pair, _fg, _bg in init_calls]
+            self.assertGreaterEqual(min(pairs), 20)
+
+            # Ensure we never allocate a pair using curses -1.
+            for _pair, fg, bg in init_calls:
+                self.assertNotEqual(fg, -1)
+                self.assertNotEqual(bg, -1)
+
 
 if __name__ == "__main__":
     unittest.main()
