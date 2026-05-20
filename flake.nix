@@ -46,21 +46,40 @@
           ps.setproctitle
           ps.pyte
         ]);
+
+        milliCli = pkgs.callPackage ./nix/milli-cli.nix {
+          nodejs = pkgs.nodejs_22;
+        };
+
+        # `nix shell` (without `.#devShells...`) drops you into a shell with the
+        # selected flake *package* on PATH. Expose a combined package so `milli`
+        # is available here too.
+        defaultShellPkg = pkgs.symlinkJoin {
+          name = "hivemind-with-milli";
+          paths = [ hivemindApp milliCli ];
+        };
       in {
-        packages.default = hivemindApp;
+        packages.default = defaultShellPkg;
         packages.hivemind = hivemindApp;
+        packages.milli = milliCli;
 
         apps.default = {
           type = "app";
           program = "${hivemindApp}/bin/hivemind";
         };
 
+        apps.milli = {
+          type = "app";
+          program = "${milliCli}/bin/milli";
+        };
+
         devShells.default = pkgs.mkShell {
           packages = [
             devPython
             pkgs.tmux
-            pkgs.nodejs_24
+            pkgs.nodejs_22
             pkgs.typescript
+            milliCli
             (pkgs.writeShellScriptBin "pi-vanilla" ''
               #!/usr/bin/env sh
               unset PI_CODING_AGENT_DIR
