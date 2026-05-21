@@ -288,6 +288,7 @@ class _BottomWidgetController:
         return False
 
     def render(self, window, state: dict, frame_index: int) -> None:
+        _dlog(f"bottom render: is_running={self.terminal.is_running}")
         if self.terminal.is_running:
             self.terminal.render(window)
         else:
