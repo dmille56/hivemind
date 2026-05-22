@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from hivemind.config import AppConfig, ProfileConfig
-from hivemind.sidebar import _BottomWidgetController
+from hivemind.sidebar import _BottomWidgetController, _panel_geometry
 
 
 class FakeWindow:
@@ -27,6 +27,11 @@ class FakeWindow:
 
 
 class SidebarWidgetTests(unittest.TestCase):
+    def test_panel_geometry_centers_the_bottom_widget(self):
+        top, left, panel_height, panel_width, inner_height, inner_width = _panel_geometry(24, 80)
+        self.assertEqual((top, left, panel_height, panel_width), (11, 10, 12, 60))
+        self.assertEqual((inner_height, inner_width), (10, 58))
+
     def test_fallback_animation_renders_when_milli_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

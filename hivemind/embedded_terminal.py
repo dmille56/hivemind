@@ -15,6 +15,7 @@ import struct
 import subprocess
 import termios
 import threading
+import unicodedata
 from typing import Any
 
 try:  # pragma: no cover - exercised in environments that have pyte installed.
@@ -66,11 +67,29 @@ def _dlog(msg: str) -> None:
         print(f"[hivemind embedded_terminal] {msg}", file=sys.stderr, flush=True)
 
 
+def _cell_display_width(text: str) -> int:
+    width = 0
+    for char in text:
+        if char == "\x00":
+            continue
+        if unicodedata.combining(char):
+            continue
+        category = unicodedata.category(char)
+        if category.startswith("C"):
+            continue
+        if unicodedata.east_asian_width(char) in {"F", "W"}:
+            width += 2
+        else:
+            width += 1
+    return max(1, width)
+
+
 def _parse_rgb_string(value: str) -> tuple[int, int, int] | None:
     text = value.strip().lower()
-    if text.startswith("#") and len(text) == 7:
+    hex_text = text[1:] if text.startswith("#") else text
+    if len(hex_text) == 6 and all(char in "0123456789abcdef" for char in hex_text):
         try:
-            return int(text[1:3], 16), int(text[3:5], 16), int(text[5:7], 16)
+            return int(hex_text[0:2], 16), int(hex_text[2:4], 16), int(hex_text[4:6], 16)
         except ValueError:
             return None
     if text.startswith("rgb(") and text.endswith(")"):
@@ -165,7 +184,7 @@ def _color_value_to_curses(value: Any, *, default: int) -> tuple[int, bool]:
         return default, False
 
     nearest = min(_BASIC_RGB, key=lambda name: _rgb_distance_sq(rgb, _BASIC_RGB[name]))
-    return _COLOR_NAME_TO_CURSES[nearest], bright or (sum(rgb) / 3.0 >= 180)
+    return _COLOR_NAME_TO_CURSES[nearest], bright
 
 
 def resolve_milli_binary(config) -> str | None:
@@ -323,6 +342,16 @@ class EmbeddedTerminal:
                 child_env.update(extra_env)
             child_env["TERM"] = "xterm-256color"
             child_env.setdefault("COLORTERM", os.environ.get("COLORTERM", "truecolor"))
+            _dlog(
+                "start command="
+                + repr(list(command))
+                + " cwd="
+                + repr(str(cwd) if cwd is not None else None)
+                + " TERM="
+                + repr(child_env.get("TERM"))
+                + " COLORTERM="
+                + repr(child_env.get("COLORTERM"))
+            )
 
             self._process = subprocess.Popen(
                 list(command),
@@ -437,17 +466,48 @@ class EmbeddedTerminal:
             with self._lock:
                 self._stream.feed(data)
 
-    def render(self, window) -> None:
+    def _cell_matches_default(self, cell: Any) -> bool:
+        default = self._screen.default_char
+        return all(
+            getattr(cell, attr, None) == getattr(default, attr, None)
+            for attr in ("data", "fg", "bg", "bold", "italics", "underscore", "reverse")
+        )
+
+    def _content_bounds(self) -> tuple[int, int, int, int] | None:
+        min_row: int | None = None
+        max_row: int | None = None
+        min_col: int | None = None
+        max_col: int | None = None
+
+        for row_index, row in self._screen.buffer.items():
+            for col_index, cell in row.items():
+                if self._cell_matches_default(cell):
+                    continue
+                min_row = row_index if min_row is None else min(min_row, row_index)
+                max_row = row_index if max_row is None else max(max_row, row_index)
+                min_col = col_index if min_col is None else min(min_col, col_index)
+                max_col = col_index if max_col is None else max(max_col, col_index)
+
+        if min_row is None or min_col is None or max_row is None or max_col is None:
+            return None
+        return min_row, max_row, min_col, max_col
+
+    def render(self, window, center: bool = False) -> None:
         """Render the captured terminal screen into a curses window.
 
         This deliberately fills the widget rectangle (background + spaces)
         before drawing glyph cells, so stale artifacts cannot remain when the
         terminal updates.
+
+        When ``center`` is true and the captured terminal content occupies only
+        part of the PTY, the occupied region is centered inside the widget so
+        animations like milli stay visually centered inside the sidebar panel.
         """
 
         with self._lock:
             self._ensure_colors_ready()
             height, width = window.getmaxyx()
+            _dlog(f"render rows={height} cols={width} running={self.is_running} colors={_curses_has_colors()}")
             window.erase()
             rows = min(height, self.rows)
             cols = min(width, self.columns)
@@ -455,6 +515,15 @@ class EmbeddedTerminal:
                 return
 
             default_attr = self._cell_attr(self._screen.default_char)
+            bounds = self._content_bounds() if center else None
+            row_offset = 0
+            col_offset = 0
+            if bounds is not None:
+                min_row, max_row, min_col, max_col = bounds
+                content_rows = max_row - min_row + 1
+                content_cols = max_col - min_col + 1
+                row_offset = (height - content_rows) // 2 - min_row
+                col_offset = (width - content_cols) // 2 - min_col
 
             # Fill the whole region with the background.
             for y in range(rows):
@@ -463,16 +532,28 @@ class EmbeddedTerminal:
                 except curses.error:
                     pass
 
-            # Draw the glyph cells on top.
+            # Draw the glyph cells on top, centered when the captured content
+            # does not already fill the visible terminal area.
             for y in range(rows):
                 row = self._screen.buffer.get(y, {})
+                skip = 0
+                draw_y = y + row_offset
+                if draw_y < 0 or draw_y >= height:
+                    continue
                 for x in range(cols):
+                    if skip > 0:
+                        skip -= 1
+                        continue
                     cell = row.get(x, self._screen.default_char)
                     text = getattr(cell, "data", " ") or " "
-                    try:
-                        window.addstr(y, x, text, self._cell_attr(cell))
-                    except curses.error:
-                        pass
+                    cell_width = min(cols - x, _cell_display_width(text))
+                    draw_x = x + col_offset
+                    if 0 <= draw_x < width:
+                        try:
+                            window.addstr(draw_y, draw_x, text, self._cell_attr(cell))
+                        except curses.error:
+                            pass
+                    skip = max(0, cell_width - 1)
 
 
 __all__ = [

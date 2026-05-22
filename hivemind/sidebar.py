@@ -199,7 +199,7 @@ def _clamp_dimension(desired: int, available: int, minimum: int, maximum: int) -
 
 
 def _panel_geometry(height: int, width: int) -> tuple[int, int, int, int, int, int]:
-    panel_height = _clamp_dimension(max(1, height // 3), max(1, height - 1), 8, 14)
+    panel_height = _clamp_dimension(max(1, height // 2), max(1, height - 1), 8, 14)
     panel_width = _clamp_dimension(max(1, width - 2), max(1, width - 2), 20, 60)
     top = max(height - panel_height - 1, 0)
     left = max((width - panel_width) // 2, 0)
@@ -290,7 +290,7 @@ class _BottomWidgetController:
     def render(self, window, state: dict, frame_index: int) -> None:
         _dlog(f"bottom render: is_running={self.terminal.is_running}")
         if self.terminal.is_running:
-            self.terminal.render(window)
+            self.terminal.render(window, center=True)
         else:
             _draw_fallback_animation(window, state, frame_index)
 

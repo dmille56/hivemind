@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+import curses
 import stat
 import sys
 import tempfile
 import textwrap
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from hivemind.config import AppConfig, ProfileConfig
@@ -189,6 +191,122 @@ class EmbeddedTerminalTests(unittest.TestCase):
                 self.assertIn((0, 0), fake.cells)
                 self.assertEqual(fake.cells[(0, 0)][0], "R")
                 self.assertNotEqual(fake.cells[(0, 0)][1], 0)
+
+    def test_truecolor_yellow_stays_yellow_without_bold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "yellow-producer.py"
+            script.write_text(
+                textwrap.dedent(
+                    """
+                    import time
+                    print("\x1b[38;2;255;255;0mY\x1b[0m", flush=True)
+                    time.sleep(0.5)
+                    """
+                ).strip()
+                + "\n",
+                encoding="utf-8",
+            )
+
+            terminal = EmbeddedTerminal(3, 10)
+            with mock.patch("hivemind.embedded_terminal.curses.has_colors", return_value=True), mock.patch(
+                "hivemind.embedded_terminal.curses.start_color"
+            ), mock.patch("hivemind.embedded_terminal.curses.use_default_colors"), mock.patch(
+                "hivemind.embedded_terminal.curses.init_pair"
+            ), mock.patch(
+                "hivemind.embedded_terminal.curses.color_pair", side_effect=lambda pair: pair << 8
+            ), mock.patch("hivemind.embedded_terminal.curses.COLOR_PAIRS", 64, create=True):
+                self.assertTrue(terminal.start([sys.executable, str(script)]))
+                self.addCleanup(terminal.stop)
+
+                _wait_for(lambda: terminal.screen.display[0].startswith("Y"))
+                cell = terminal.screen.buffer[0][0]
+                attr = terminal._cell_attr(cell)
+                self.assertEqual(attr, 20 << 8)
+                self.assertFalse(attr & curses.A_BOLD)
+
+    def test_render_centers_occupied_content_in_the_widget(self):
+        terminal = EmbeddedTerminal(10, 10)
+        default_cell = SimpleNamespace(
+            data=" ",
+            fg="default",
+            bg="default",
+            bold=False,
+            italics=False,
+            underscore=False,
+            reverse=False,
+        )
+        content_cell = SimpleNamespace(
+            data="X",
+            fg="yellow",
+            bg="default",
+            bold=False,
+            italics=False,
+            underscore=False,
+            reverse=False,
+        )
+        terminal._screen = SimpleNamespace(default_char=default_cell, buffer={8: {8: content_cell}})
+
+        fake = FakeWindow(10, 10)
+        terminal.render(fake, center=True)
+
+        self.assertIn((4, 4), fake.cells)
+        self.assertEqual(fake.cells[(4, 4)][0], "X")
+        self.assertEqual(fake.cells[(8, 8)][0], " ")
+
+    def test_render_skips_continuation_cells_for_wide_glyphs(self):
+        terminal = EmbeddedTerminal(2, 4)
+        wide_cell = SimpleNamespace(
+            data="漢",
+            fg="yellow",
+            bg="default",
+            bold=False,
+            italics=False,
+            underscore=False,
+            reverse=False,
+        )
+        continuation_cell = SimpleNamespace(
+            data=" ",
+            fg="default",
+            bg="default",
+            bold=False,
+            italics=False,
+            underscore=False,
+            reverse=False,
+        )
+        terminal._screen = SimpleNamespace(default_char=continuation_cell, buffer={0: {0: wide_cell, 1: continuation_cell}})
+
+        class RecordingWindow:
+            def __init__(self, rows: int, cols: int):
+                self.rows = rows
+                self.cols = cols
+                self.calls: list[tuple[int, int, str, int]] = []
+                self.cells: dict[tuple[int, int], tuple[str, int]] = {}
+
+            def getmaxyx(self):
+                return self.rows, self.cols
+
+            def erase(self):
+                self.calls.append((-1, -1, "erase", 0))
+                self.cells.clear()
+
+            def addstr(self, y: int, x: int, text: str, attr: int = 0):
+                self.calls.append((y, x, text, attr))
+                for offset, char in enumerate(text):
+                    self.cells[(y, x + offset)] = (char, attr)
+
+        with mock.patch("hivemind.embedded_terminal.curses.has_colors", return_value=True), mock.patch(
+            "hivemind.embedded_terminal.curses.start_color"
+        ), mock.patch("hivemind.embedded_terminal.curses.use_default_colors"), mock.patch(
+            "hivemind.embedded_terminal.curses.init_pair"
+        ), mock.patch(
+            "hivemind.embedded_terminal.curses.color_pair", side_effect=lambda pair: pair << 8
+        ), mock.patch("hivemind.embedded_terminal.curses.COLOR_PAIRS", 64, create=True):
+            window = RecordingWindow(2, 4)
+            terminal.render(window)
+
+        self.assertTrue(any(call[0] == 0 and call[1] == 0 and call[2] == "漢" for call in window.calls))
+        self.assertFalse(any(call[0] == 0 and call[1] == 1 and call[2] == " " for call in window.calls))
 
     def test_pair_allocation_reserved_range_and_explicit_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:
