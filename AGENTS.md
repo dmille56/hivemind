@@ -1,30 +1,14 @@
-# HiveMind agent notes (OpenCode)
+# HiveMind agent notes
 
-Entry point: `hivemind` runs `hivemind.cli:main` (also available as `python -m hivemind`).
-
-Start/tmux usage:
-- `hivemind sidebar` (starts/uses the detached daemon, then runs the curses sidebar).
-- `hivemind tmux toggle` (toggles the sidebar pane).
-- Tabs: `hivemind ctl new`, `hivemind ctl next`, `hivemind ctl prev`, `hivemind ctl select <index>`, `hivemind ctl delete`.
-- UI/controls: `hivemind ctl hints`, `hivemind ctl music-toggle`, `hivemind ctl music-stop`, `hivemind ctl mute-toggle`, `hivemind ctl mute`, `hivemind ctl unmute`, `hivemind ctl shutdown`, `hivemind ctl debug`.
-
-Config/state defaults (from `hivemind.toml`/`hivemind.example.toml`):
-- state_dir = `.hivemind/`; socket_path = `.hivemind/socket`; pi_config_dir = `.pi-agent/`.
-- `hivemind.toml` is local/ignored; use `hivemind.example.toml` as the template.
-
-Tmux scoping (important for socket/state correctness):
-- In tmux, ctl commands scope to `HM_TMUX_SESSION_ID` (cli rewrites `state_dir` to `.hivemind/tmux/<session_id>/` and socket to the session’s `socket`).
-- Outside tmux, ctl picks a single live tmux-scoped daemon; if multiple live sessions exist, ctl returns an “ambiguous daemon” error instead of guessing.
-
-Daemon/socket behavior (important for debugging):
-- Daemon uses an exclusive lock file at `config.state_dir/daemon.lock` to prevent multiple daemons.
-- Enable daemon debug logs with `HIVEMIND_DEBUG=1`.
-
-Tmux bindings (don’t hand-edit unless you intend to):
-- Regenerate the checked-in file with `hivemind tmux config tmux/hivemind.tmux`.
-- The generator embeds the repo root as an absolute path for the `nix run` fallback.
-
-Verification:
-- Tests: `python -m unittest discover -s tests`.
-- Compile check: `python -m compileall hivemind tests`.
-- Nix dev shell: `nix develop` (sets `PI_CODING_AGENT_DIR=$PWD/.pi-agent` and ensures it exists).
+- Entry points: `hivemind` and `python -m hivemind` both call `hivemind.cli:main`.
+- Code lives in `hivemind/`; tests live in `tests/`; tmux bindings are generated into `tmux/hivemind.tmux` and should not be hand-edited.
+- Trust `pyproject.toml` and `flake.nix` over README text when commands or tool versions differ.
+- `hivemind.toml` is local and gitignored. Copy `hivemind.example.toml` for a template.
+- Defaults from config: `.hivemind/` state, `.hivemind/socket`, `.pi-agent/` Pi state, `assets/animations/ai_genie.milli`, `sidebar_theme = "default"`.
+- Config lookup order is `hivemind.toml`, then `.hivemind.toml`, then `~/.config/hivemind/config.toml`; relative paths resolve from the config file directory.
+- Inside tmux, `HM_TMUX_SESSION_ID` scopes daemon state to `.hivemind/tmux/<session_id>/` so sessions do not collide. Outside tmux, `ctl` targets the single live tmux-scoped daemon or errors if more than one is alive.
+- The daemon uses `.hivemind/daemon.lock` to prevent duplicate starts. Set `HIVEMIND_DEBUG=1` for daemon logs.
+- Main commands: `hivemind sidebar`, `hivemind tmux toggle`, `hivemind ctl new|next|prev|select <index>|delete|hints|music-toggle|music-stop|mute-toggle|mute|unmute|shutdown|debug|prompt ...|state|tmux-config`.
+- Regenerate tmux bindings with `hivemind tmux config tmux/hivemind.tmux` (or `hivemind ctl tmux-config`).
+- Verification uses `unittest`, not `pytest`: `python -m unittest discover -s tests`; single file `python -m unittest tests.test_tmux`; single test `python -m unittest tests.test_tmux.TmuxTests.test_toggle_opens_and_tracks_new_pane`; compile check `python -m compileall hivemind tests`.
+- `nix develop` is the dev shell; it sets `PI_CODING_AGENT_DIR=$PWD/.pi-agent` and creates the directory.

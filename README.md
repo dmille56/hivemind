@@ -2,17 +2,17 @@
 
 HiveMind is a tmux sidebar controller for Pi coding agents.
 
-It manages agent tabs, shows status indicators, plays sounds, and renders an embedded milli terminal in the sidebar, with a fallback ASCII panel when milli is unavailable.
+It manages agent tabs, tracks daemon state, shows status indicators, plays sounds, and renders a sidebar panel with milli when available.
 
 ## Features
 
-- tmux sidebar with tabs
+- tmux sidebar with tab switching and hints
+- daemon-backed control socket
 - Pi RPC agent per tab
 - status indicators for busy, idle, new, stale, requesting permissions, and error states
-- keybindings for tab management and sidebar toggling
-- profile-based sounds and animation assets for the sidebar panel
-- optional background music
-- per-tab model, session, and last-event metadata in the sidebar
+- profile-based sounds and animation assets
+- optional background music and mute controls
+- per-tab model, session, and last-event metadata
 
 ## Requirements
 
@@ -54,7 +54,16 @@ The default config uses:
 
 - `.hivemind/` for local runtime state
 - `.pi-agent/` for Pi agent state
-- `assets/animations/ai_genie.milli` for the rich sidebar animation; the sidebar falls back to the existing ASCII/JSON animation path when milli is missing
+- `assets/animations/ai_genie.milli` for the rich sidebar animation
+- `sidebar_theme = "default"` for the curses UI
+
+Useful config keys:
+
+- `milli_binary` to override the `milli` executable
+- `sidebar_width` to change the sidebar width
+- `stale_after_seconds` to tune stale detection
+- `music_enabled` to disable background music globally
+- per-profile `sounds_enabled`, `animation_path`, `music_path`, and sound overrides
 
 ### Sidebar Theme
 
@@ -74,15 +83,18 @@ sidebar_theme = "default"        # or "solarized-dark" / "dracula"
 hivemind sidebar
 ```
 
+This starts the detached daemon if needed, then opens the sidebar.
+
 ### Toggle the tmux sidebar
 
 ```bash
 hivemind tmux toggle
 ```
 
-### Create / manage tabs
+### Inspect or control tabs
 
 ```bash
+hivemind ctl state
 hivemind ctl new
 hivemind ctl next
 hivemind ctl prev
@@ -90,10 +102,24 @@ hivemind ctl select 0
 hivemind ctl delete
 ```
 
+Other useful controls:
+
+```bash
+hivemind ctl hints
+hivemind ctl debug
+hivemind ctl prompt "Continue."
+hivemind ctl music-toggle
+hivemind ctl music-stop
+hivemind ctl mute-toggle
+hivemind ctl mute
+hivemind ctl unmute
+```
+
 ### Generate tmux bindings
 
 ```bash
 hivemind tmux config tmux/hivemind.tmux
+hivemind ctl tmux-config
 ```
 
 Then source it from your tmux config:
@@ -102,7 +128,9 @@ Then source it from your tmux config:
 source-file ~/path/to/HiveMind/tmux/hivemind.tmux
 ```
 
-The tmux bindings fall back to `nix run` if `hivemind` is not on `PATH`, which helps when tmux was started before `nix develop`.
+The generated tmux bindings fall back to `nix run` if `hivemind` is not on `PATH`, which helps when tmux was started before `nix develop`.
+
+Inside tmux, `ctl` commands are scoped to the current tmux session so separate sessions do not collide.
 
 ## Keybindings
 
@@ -127,12 +155,6 @@ Bindings:
 - `prefix + h`, then `q` or `Escape`: leave the HiveMind table
 
 Opening the sidebar with `prefix + h`, then `h` also flashes the hint overlay for a few seconds.
-
-If you want, you can also regenerate the tmux binding file with:
-
-```bash
-hivemind tmux config tmux/hivemind.tmux
-```
 
 ## Development
 
@@ -160,14 +182,7 @@ tmux/                tmux binding file
 tests/               Unit tests
 ```
 
-## Status
+## Notes
 
-This repo currently contains the MVP scaffold:
-
-- daemon and tab state management
-- curses sidebar renderer with embedded terminal playback
-- tmux control helpers
-- sound hooks
-- milli-backed sidebar animation with ASCII fallback
-
-The next major step is deeper Pi event streaming and richer sidebar interactivity.
+- Set `HIVEMIND_DEBUG=1` to enable debug logging for the sidebar.
+- The project currently ships as a working MVP with daemon, sidebar, tmux control, sound hooks, and milli-backed animation support.
