@@ -64,6 +64,7 @@ Useful config keys:
 - `stale_after_seconds` to tune stale detection
 - `music_enabled` to disable background music globally
 - per-profile `sounds_enabled`, `animation_path`, `music_path`, and sound overrides
+- `mp3` and `ogg` assets are fine for sounds and music
 - `permission_request_sound` for permission prompts / approval requests
 
 ### Sidebar Theme
