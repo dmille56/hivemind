@@ -667,6 +667,7 @@ class HiveMindDaemon:
             tab.state = "busy"
         elif event_type == "extension_ui_request":
             tab.state = "requesting_permissions"
+            self._apply_profile_audio(tab, "permission_request")
         elif event_type == "agent_end":
             tab.state = "idle"
             self._apply_profile_audio(tab, "finish")
@@ -696,6 +697,8 @@ class HiveMindDaemon:
             self.sound.play_sound(profile.delete_sound)
         elif action == "finish":
             self.sound.play_sound(profile.finish_sound)
+        elif action == "permission_request":
+            self.sound.play_sound(profile.permission_request_sound)
 
     async def prompt(self, text: str) -> None:
         tab = self.active_tab()

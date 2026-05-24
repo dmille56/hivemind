@@ -465,6 +465,32 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(tab.state, "busy")
 
+    async def test_extension_permission_request_plays_sound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            permission_sound = root / "permission_request.wav"
+            permission_sound.write_bytes(b"fake")
+            config = AppConfig(
+                root_dir=root,
+                state_dir=root / ".hivemind",
+                socket_path=root / ".hivemind" / "socket",
+                pi_config_dir=root / ".pi-agent",
+                profiles={
+                    "default": ProfileConfig(
+                        name="default",
+                        permission_request_sound=permission_sound,
+                    )
+                },
+            )
+            daemon = HiveMindDaemon(config)
+            tab = await daemon.new_tab(spawn_process=False, title="t0")
+
+            with patch.object(daemon.sound, "play_sound") as play_sound:
+                await daemon._handle_event(tab, {"type": "extension_ui_request", "reason": "tool approval"})
+
+            play_sound.assert_called_once_with(permission_sound)
+            self.assertEqual(tab.state, "requesting_permissions")
+
 
 if __name__ == "__main__":
     unittest.main()

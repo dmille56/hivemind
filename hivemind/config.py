@@ -18,6 +18,7 @@ class ProfileConfig:
     select_sound: Path | None = None
     delete_sound: Path | None = None
     finish_sound: Path | None = None
+    permission_request_sound: Path | None = None
     music_path: Path | None = None
     stale_after_seconds: int = 300
 
@@ -117,6 +118,7 @@ def load_config(path: Path | None = None) -> AppConfig:
             select_sound=_resolve_path(base_dir, profile_data.get("select_sound")),
             delete_sound=_resolve_path(base_dir, profile_data.get("delete_sound")),
             finish_sound=_resolve_path(base_dir, profile_data.get("finish_sound")),
+            permission_request_sound=_resolve_path(base_dir, profile_data.get("permission_request_sound")),
             music_path=_resolve_path(base_dir, profile_data.get("music_path")),
             stale_after_seconds=int(profile_data.get("stale_after_seconds", app.stale_after_seconds)),
         )
