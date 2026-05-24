@@ -25,6 +25,29 @@ class FakeWindow:
         for offset, char in enumerate(text):
             self.cells[(y, x + offset)] = (char, attr)
 
+    def derwin(self, rows: int, cols: int, top: int, left: int):
+        return FakeWindow(rows, cols)
+
+    def box(self):
+        pass
+
+    def attrset(self, attr: int):
+        pass
+
+    def refresh(self):
+        pass
+
+
+class DummyBottomWidget:
+    def sync(self, state: dict, rows: int, cols: int) -> bool:
+        return False
+
+    def render(self, window, state: dict, frame_index: int) -> None:
+        return None
+
+    def stop(self) -> None:
+        return None
+
 
 class SidebarWidgetTests(unittest.TestCase):
     def test_panel_geometry_centers_the_bottom_widget(self):
@@ -57,6 +80,57 @@ class SidebarWidgetTests(unittest.TestCase):
             rendered = "".join(char for char, _attr in window.cells.values())
             self.assertIn("abc", rendered)
             self.assertGreater(len(window.cells), 0)
+
+    def test_render_shows_recent_events_and_unread_counts(self):
+        state = {
+            "tabs": [
+                {
+                    "profile": "default",
+                    "title": "active",
+                    "state": "idle",
+                    "unread_count": 0,
+                    "last_event_at": 1000.0,
+                    "recent_events": [
+                        {"type": "session", "summary": "Session ready: abc", "timestamp": 995.0},
+                        {"type": "agent_start", "summary": "Agent started", "timestamp": 996.0},
+                        {"type": "agent_end", "summary": "Agent finished", "timestamp": 997.0},
+                    ],
+                    "last_error": None,
+                },
+                {
+                    "profile": "default",
+                    "title": "background",
+                    "state": "busy",
+                    "unread_count": 3,
+                    "last_event_at": 1001.0,
+                    "recent_events": [],
+                    "last_error": None,
+                },
+            ],
+            "active_index": 0,
+            "animation": {"frames": []},
+        }
+        window = FakeWindow(40, 80)
+
+        def collect_lines(cells: dict[tuple[int, int], tuple[str, int]]) -> str:
+            rows: dict[int, dict[int, str]] = {}
+            for (y, x), (char, _attr) in cells.items():
+                rows.setdefault(y, {})[x] = char
+            return "\n".join("".join(row[x] for x in sorted(row)) for y, row in sorted(rows.items()))
+
+        with mock.patch("hivemind.sidebar.curses.has_colors", return_value=False), mock.patch(
+            "hivemind.sidebar._has_colors", return_value=False
+        ):
+            from hivemind.sidebar import _render
+
+            _render(window, state, "rpc:state ok", DummyBottomWidget(), 0)
+
+        rendered = collect_lines(window.cells)
+        self.assertIn("·3", rendered)
+        self.assertIn("Unread: 0", rendered)
+        self.assertIn("Recent:", rendered)
+        self.assertIn("Agent started", rendered)
+        self.assertIn("Agent finished", rendered)
 
 
 if __name__ == "__main__":

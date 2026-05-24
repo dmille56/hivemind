@@ -191,6 +191,28 @@ def _active_tab(state: dict) -> dict | None:
     return tab if isinstance(tab, dict) else None
 
 
+def _tab_label(tab: dict) -> str:
+    title = tab.get("title") or "tab"
+    state = indicator_for_state(str(tab.get("state") or "idle"))
+    unread = int(tab.get("unread_count", 0) or 0)
+    badge = f" ·{unread}" if unread > 0 else ""
+    return f" {title} [{state}]{badge} "
+
+
+def _recent_event_lines(tab: dict, limit: int = 3) -> list[str]:
+    events = tab.get("recent_events") or []
+    if not isinstance(events, list):
+        return []
+    lines: list[str] = []
+    for event in reversed(events[-limit:]):
+        if not isinstance(event, dict):
+            continue
+        summary = str(event.get("summary") or "event")
+        when = float(event.get("timestamp", time.time()) or time.time())
+        lines.append(f"• {format_relative_time(when)} {summary}")
+    return lines
+
+
 def _clamp_dimension(desired: int, available: int, minimum: int, maximum: int) -> int:
     if available <= 0:
         return 0
@@ -367,7 +389,7 @@ def _render(stdscr, state: dict, footer_status: str, bottom_widget: _BottomWidge
         if tab_y >= tab_row_limit:
             break
 
-        label = f" {tab['title']} [{indicator_for_state(tab['state'])}] "
+        label = _tab_label(tab)
         attr = selected_attr if index == active_index else curses.A_NORMAL
         if tab.get("state") == "stale":
             attr |= curses.A_BOLD
@@ -396,10 +418,15 @@ def _render(stdscr, state: dict, footer_status: str, bottom_widget: _BottomWidge
             f"State: {tab['state']}",
             f"Pane: {pane_id}",
             f"Session: {session_name}",
+            f"Unread: {int(tab.get('unread_count', 0) or 0)}",
             f"Last event: {format_relative_time(float(tab.get('last_event_at', time.time()) or time.time()))}",
             f"Audio: {audio_state}",
             f"Error: {tab.get('last_error') or '-'}",
         ]
+        recent_lines = _recent_event_lines(tab)
+        if recent_lines:
+            lines.append("Recent:")
+            lines.extend(recent_lines)
     else:
         lines = ["No tabs"]
 

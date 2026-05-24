@@ -167,6 +167,56 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(tab_state["provider"], "openai")
             self.assertEqual(tab_state["session_name"], "foo.jsonl")
 
+    async def test_event_history_records_unread_activity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = AppConfig(
+                root_dir=root,
+                state_dir=root / ".hivemind",
+                socket_path=root / ".hivemind" / "socket",
+                pi_config_dir=root / ".pi-agent",
+                profiles={"default": ProfileConfig(name="default")},
+            )
+            daemon = HiveMindDaemon(config)
+
+            await daemon.new_tab(spawn_process=False, title="active")
+            await daemon.new_tab(spawn_process=False, title="background")
+            daemon.active_index = 0
+            background = daemon.tabs[1]
+
+            await daemon._handle_event(background, {"type": "agent_start"})
+            await daemon._handle_event(background, {"type": "tool_execution_end", "tool": "search"})
+
+            snapshot = daemon.snapshot()
+            tab_state = snapshot["tabs"][1]
+            self.assertEqual(tab_state["unread_count"], 2)
+            self.assertEqual([event["summary"] for event in tab_state["recent_events"]], [
+                "Agent started",
+                "Tool finished: search",
+            ])
+
+            await daemon.select_tab(1)
+            self.assertEqual(daemon.tabs[1].unread_count, 0)
+
+    async def test_event_history_is_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = AppConfig(
+                root_dir=root,
+                state_dir=root / ".hivemind",
+                socket_path=root / ".hivemind" / "socket",
+                pi_config_dir=root / ".pi-agent",
+                profiles={"default": ProfileConfig(name="default")},
+            )
+            daemon = HiveMindDaemon(config)
+            tab = await daemon.new_tab(spawn_process=False, title="t0")
+
+            for _ in range(10):
+                await daemon._handle_event(tab, {"type": "queue_update"})
+
+            self.assertEqual(len(tab.recent_events), 8)
+            self.assertEqual(tab.recent_events[-1]["summary"], "Queue updated")
+
     async def test_select_tab_does_not_override_active_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

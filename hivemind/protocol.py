@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
@@ -79,3 +79,5 @@ class TabSnapshot:
     session_id: str | None = None
     session_file: str | None = None
     last_error: str | None = None
+    unread_count: int = 0
+    recent_events: list[dict[str, Any]] = field(default_factory=list)

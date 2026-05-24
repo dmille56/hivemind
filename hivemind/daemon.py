@@ -9,6 +9,7 @@ import sys
 import uuid
 import time
 import shlex
+from typing import Any
 
 from .animation import AnimationAsset, load_animation
 from .config import AppConfig, ProfileConfig
@@ -37,6 +38,8 @@ class Tab:
     last_activity_at: float = field(default_factory=now_ts)
     pane_id: str | None = None
     interactive_started: bool = False
+    unread_count: int = 0
+    recent_events: list[dict[str, Any]] = field(default_factory=list)
     rpc: PiRpcProcess | None = None
     task: asyncio.Task | None = None
     session_task: asyncio.Task | None = None
@@ -189,6 +192,73 @@ class HiveMindDaemon:
     def _tab_music_path(self, tab: Tab) -> Path | None:
         return self._profile_for_tab(tab).music_path
 
+    def _record_tab_event(
+        self,
+        tab: Tab,
+        event_type: str,
+        summary: str,
+        *,
+        count_unread: bool = False,
+        timestamp: float | None = None,
+    ) -> None:
+        event = {
+            "type": event_type,
+            "summary": summary,
+            "timestamp": timestamp if timestamp is not None else now_ts(),
+        }
+        tab.recent_events.append(event)
+        max_events = 8
+        if len(tab.recent_events) > max_events:
+            tab.recent_events[:] = tab.recent_events[-max_events:]
+        if count_unread and self.tabs and tab is not self.active_tab():
+            tab.unread_count += 1
+
+    def _summarize_event(self, event_type: str, event: dict[str, Any]) -> str:
+        if event_type == "session":
+            session_file = event.get("sessionFile") or event.get("session_file") or event.get("id")
+            return f"Session ready: {session_file or '-'}"
+        if event_type == "agent_start":
+            return "Agent started"
+        if event_type == "queue_update":
+            return "Queue updated"
+        if event_type == "agent_end":
+            return "Agent finished"
+        if event_type == "compaction_start":
+            return "Compaction started"
+        if event_type == "compaction_end":
+            return "Compaction finished"
+        if event_type == "extension_ui_request":
+            reason = event.get("reason") or event.get("message") or event.get("tool") or event.get("name")
+            return f"Permission requested: {reason or 'action needed'}"
+        if event_type == "extension_error":
+            error = event.get("error") or event.get("message")
+            return f"Error: {error or 'unknown'}"
+        if event_type == "tool_execution_start":
+            tool_name = event.get("tool") or event.get("toolName") or event.get("name")
+            return f"Tool started: {tool_name or 'tool'}"
+        if event_type == "tool_execution_update":
+            tool_name = event.get("tool") or event.get("toolName") or event.get("name")
+            return f"Tool updated: {tool_name or 'tool'}"
+        if event_type == "tool_execution_end":
+            tool_name = event.get("tool") or event.get("toolName") or event.get("name")
+            return f"Tool finished: {tool_name or 'tool'}"
+        return event_type.replace("_", " ").capitalize()
+
+    def _summarize_session_entry(self, entry: dict[str, Any]) -> tuple[str, str]:
+        entry_type = entry.get("type") or "entry"
+        if entry_type == "session":
+            return "session", f"Session ready: {entry.get('id') or '-'}"
+        if entry_type == "message":
+            msg = entry.get("message") or {}
+            role = str(msg.get("role") or "message")
+            content = msg.get("content")
+            if isinstance(content, str) and content.strip():
+                return f"message:{role}", f"{role.capitalize()}: {truncate(content.strip().replace(chr(10), ' '), 80)}"
+            return f"message:{role}", f"{role.capitalize()} message"
+        if entry_type == "compaction":
+            return "compaction", "Compaction recorded"
+        return str(entry_type), f"{str(entry_type).replace('_', ' ').capitalize()} recorded"
+
     async def _broadcast_state(self) -> None:
         if not self._watchers:
             return
@@ -235,6 +305,8 @@ class HiveMindDaemon:
             session_id=tab.session_id,
             session_file=tab.session_file,
             last_error=tab.last_error,
+            unread_count=tab.unread_count,
+            recent_events=list(tab.recent_events),
         )
 
     async def start(self) -> None:
@@ -384,18 +456,20 @@ class HiveMindDaemon:
 
         tab.idle_debounce_task = asyncio.create_task(_debounce())
 
-    def _apply_session_jsonl_entry(self, tab: Tab, entry: dict) -> bool:
+    def _apply_session_jsonl_entry(self, tab: Tab, entry: dict[str, Any], *, count_unread: bool = False) -> bool:
         """Update tab state based on a single session JSONL entry.
 
         Interactive PI writes conversation entries to the session JSONL.
         We treat any newly written assistant/tool entries as "busy".
         """
         entry_type = entry.get("type")
+        event_type, summary = self._summarize_session_entry(entry)
 
         if entry_type == "session":
             tab.session_id = entry.get("id") or tab.session_id
             if tab.state == "new":
                 tab.state = "idle"
+            self._record_tab_event(tab, event_type, summary, count_unread=count_unread)
             return True
 
         if entry_type == "message":
@@ -407,11 +481,13 @@ class HiveMindDaemon:
                 tab.last_event_at = now_ts()
                 tab.last_activity_at = tab.last_event_at
                 self._schedule_idle_debounce(tab, tab.last_event_at)
+                self._record_tab_event(tab, event_type, summary, count_unread=count_unread)
                 return True
 
             if role == "user":
                 tab.state = "idle"
                 tab.last_event_at = now_ts()
+                self._record_tab_event(tab, event_type, summary, count_unread=count_unread)
                 return True
 
         if entry_type == "compaction":
@@ -419,6 +495,7 @@ class HiveMindDaemon:
             tab.last_event_at = now_ts()
             tab.last_activity_at = tab.last_event_at
             self._schedule_idle_debounce(tab, tab.last_event_at)
+            self._record_tab_event(tab, event_type, summary, count_unread=count_unread)
             return True
 
         return False
@@ -451,7 +528,7 @@ class HiveMindDaemon:
                             entry = json.loads(line)
                         except json.JSONDecodeError:
                             continue
-                        self._apply_session_jsonl_entry(tab, entry)
+                        self._apply_session_jsonl_entry(tab, entry, count_unread=False)
                     pos = f.tell()
                 await self._broadcast_state()
                 await asyncio.sleep(0.05)
@@ -483,7 +560,7 @@ class HiveMindDaemon:
                         entry = json.loads(line)
                     except json.JSONDecodeError:
                         continue
-                    self._apply_session_jsonl_entry(tab, entry)
+                    self._apply_session_jsonl_entry(tab, entry, count_unread=True)
             await self._broadcast_state()
 
             await asyncio.sleep(0.05)
@@ -574,6 +651,7 @@ class HiveMindDaemon:
     async def _handle_event(self, tab: Tab, event: dict) -> None:
         tab.last_event_at = now_ts()
         event_type = event.get("type")
+        summary = self._summarize_event(str(event_type or "event"), event)
         if event_type == "session":
             tab.session_id = event.get("id")
             tab.session_file = event.get("sessionFile")
@@ -599,6 +677,7 @@ class HiveMindDaemon:
             tab.state = "busy"
         elif event_type == "compaction_end":
             tab.state = "idle"
+        self._record_tab_event(tab, str(event_type or "event"), summary, count_unread=True, timestamp=tab.last_event_at)
         await self._broadcast_state()
 
     # No-op: interactive pi is started immediately when the pane is created.
@@ -635,6 +714,7 @@ class HiveMindDaemon:
         self.active_index = index % len(self.tabs)
         active = self.active_tab()
         active.last_event_at = now_ts()
+        active.unread_count = 0
         self._apply_profile_audio(active, "select")
         await self._sync_music()
         if active.pane_id is not None:
