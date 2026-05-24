@@ -30,3 +30,7 @@ Point each profile in `hivemind.toml` at these files with:
 - `finish_sound`
 - `permission_request_sound`
 - `music_path`
+
+## Prompt sheet
+
+Use `prompts.md` in this directory for copy-pasteable generator prompts.
