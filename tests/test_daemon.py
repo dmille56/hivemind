@@ -1,4 +1,6 @@
 import asyncio
+import contextlib
+import io
 from pathlib import Path
 import tempfile
 import unittest
@@ -26,6 +28,33 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
             snapshot = daemon.snapshot()
             self.assertEqual(len(snapshot["tabs"]), 1)
             self.assertEqual(snapshot["active_index"], 0)
+
+    def test_daemon_warns_on_missing_audio_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            create_sound = root / "create.mp3"
+            create_sound.write_bytes(b"fake")
+            config = AppConfig(
+                root_dir=root,
+                state_dir=root / ".hivemind",
+                socket_path=root / ".hivemind" / "socket",
+                pi_config_dir=root / ".pi-agent",
+                profiles={
+                    "default": ProfileConfig(
+                        name="default",
+                        create_sound=create_sound,
+                        music_path=root / "missing.mp3",
+                    )
+                },
+            )
+
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                HiveMindDaemon(config)
+
+            warning = stderr.getvalue()
+            self.assertIn("warning: missing audio assets", warning)
+            self.assertIn("missing.mp3", warning)
 
     async def test_new_tab_spawns_agent_pane(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -25,6 +25,34 @@ def _dlog(msg: str) -> None:
         print(f"[hivemind daemon] {msg}", file=sys.stderr, flush=True)
 
 
+def _warn_missing_audio_assets(config: AppConfig) -> None:
+    missing: dict[Path, list[str]] = {}
+    audio_fields = (
+        "create_sound",
+        "select_sound",
+        "delete_sound",
+        "finish_sound",
+        "permission_request_sound",
+        "music_path",
+    )
+
+    for profile in config.profiles.values():
+        for field_name in audio_fields:
+            path = getattr(profile, field_name)
+            if path is None or path.exists():
+                continue
+            missing.setdefault(path, []).append(f"{profile.name}.{field_name}")
+
+    if not missing:
+        return
+
+    parts = []
+    for path in sorted(missing, key=lambda p: str(p)):
+        refs = ", ".join(sorted(missing[path]))
+        parts.append(f"{path} ({refs})")
+    print("[hivemind daemon] warning: missing audio assets: " + "; ".join(parts), file=sys.stderr, flush=True)
+
+
 @dataclass
 class Tab:
     id: str
@@ -52,6 +80,7 @@ class HiveMindDaemon:
         self.config = config
         self.config.state_dir.mkdir(parents=True, exist_ok=True)
         self.sound = SoundManager()
+        _warn_missing_audio_assets(self.config)
         self.animation = load_animation(config.animation_path)
         self.tabs: list[Tab] = []
         self.active_index = 0
