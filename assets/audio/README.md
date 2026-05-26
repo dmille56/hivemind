@@ -29,7 +29,17 @@ Point each profile in `hivemind.toml` at these files with:
 - `delete_sound`
 - `finish_sound`
 - `permission_request_sound`
+
+Set global music with:
+
 - `music_path`
+- `music_enabled`
+- `music_volume`
+
+Set per-profile sound effects with:
+
+- `sounds_enabled`
+- `sounds_volume`
 
 ## Prompt sheet
 

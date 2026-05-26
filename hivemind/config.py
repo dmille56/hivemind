@@ -13,6 +13,7 @@ class ProfileConfig:
     model: str | None = None
     provider: str | None = None
     sounds_enabled: bool = True
+    sounds_volume: int = 100
     animation_path: Path | None = None
     create_sound: Path | None = None
     select_sound: Path | None = None
@@ -35,6 +36,8 @@ class AppConfig:
     sidebar_width: int = 48
     stale_after_seconds: int = 300
     music_enabled: bool = True
+    music_volume: int = 100
+    music_path: Path | None = None
     # Theme name for the curses-based sidebar UI.
     # Built-ins: default, solarized-dark, dracula.
     sidebar_theme: str = "default"
@@ -58,6 +61,14 @@ def _resolve_path(base: Path, value: str | None) -> Path | None:
     if path.is_absolute():
         return path
     return (base / path).resolve()
+
+
+def _clamp_percent(value: object, default: int = 100) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(0, min(100, number))
 
 
 def default_config_path(cwd: Path | None = None) -> Path:
@@ -102,6 +113,8 @@ def load_config(path: Path | None = None) -> AppConfig:
         sidebar_width=int(data.get("sidebar_width", 48)),
         stale_after_seconds=int(data.get("stale_after_seconds", 300)),
         music_enabled=bool(data.get("music_enabled", True)),
+        music_volume=_clamp_percent(data.get("music_volume", 100)),
+        music_path=_resolve_path(base_dir, data.get("music_path")),
         sidebar_theme=str(data.get("sidebar_theme", "default")),
     )
 
@@ -113,6 +126,7 @@ def load_config(path: Path | None = None) -> AppConfig:
             model=profile_data.get("model"),
             provider=profile_data.get("provider"),
             sounds_enabled=bool(profile_data.get("sounds_enabled", True)),
+            sounds_volume=_clamp_percent(profile_data.get("sounds_volume", 100)),
             animation_path=_resolve_path(base_dir, profile_data.get("animation_path")),
             create_sound=_resolve_path(base_dir, profile_data.get("create_sound")),
             select_sound=_resolve_path(base_dir, profile_data.get("select_sound")),

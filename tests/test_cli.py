@@ -66,9 +66,12 @@ class CliTests(unittest.TestCase):
             self.assertEqual(main(["ctl", "state"]), 0)
             self.assertIn('"ok": true', stdout.getvalue())
 
-    def test_ctl_music_toggle_is_supported(self):
+    def test_ctl_audio_controls_are_supported(self):
         with mock.patch("hivemind.cli._send_command", return_value={"ok": True, "state": {}}):
             self.assertEqual(main(["ctl", "music-toggle"]), 0)
+            self.assertEqual(main(["ctl", "music-volume", "80"]), 0)
+            self.assertEqual(main(["ctl", "sounds-toggle"]), 0)
+            self.assertEqual(main(["ctl", "sounds-volume", "80"]), 0)
 
     def test_sidebar_command_passes_runtime_config(self):
         with tempfile.TemporaryDirectory() as tmp:

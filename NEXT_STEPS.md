@@ -19,7 +19,7 @@
 1. Add a proper event stream from Pi RPC into the sidebar instead of polling state.
 2. Show per-tab metadata in the sidebar, including model, session name, and last event time.
 3. Add explicit sound configuration per profile.
-4. Add background-music start/stop controls and a mute toggle.
+4. Add separate background-music and sound-effect controls with independent volume.
 5. Improve stale detection with a configurable timer and visual emphasis.
 
 ## Integration Work

@@ -174,7 +174,7 @@ def _sidebar_key_action(key: int) -> tuple[str, str | None, dict | None, bool]:
     if key == ord("s"):
         return "s", "music-stop", None, False
     if key == ord("M"):
-        return "M", "mute-toggle", None, False
+        return "M", "sounds-toggle", None, False
     if ord("1") <= key <= ord("9"):
         return chr(key), "select", {"index": key - ord("1")}, False
     key_name = chr(key) if 32 <= key <= 126 else str(key)
@@ -406,12 +406,15 @@ def _render(stdscr, state: dict, footer_status: str, bottom_widget: _BottomWidge
         provider = tab.get("provider") or "-"
         pane_id = tab.get("pane_id") or "-"
         session_name = tab.get("session_name") or tab.get("session_id") or "-"
-        audio_bits = []
-        if state.get("audio_muted"):
-            audio_bits.append("muted")
-        if state.get("music_active"):
-            audio_bits.append("music")
-        audio_state = ", ".join(audio_bits) if audio_bits else "quiet"
+        sounds_enabled = bool(state.get("sounds_enabled", True))
+        sounds_volume = int(state.get("sounds_volume", 100) or 100)
+        music_enabled = bool(state.get("music_enabled", True))
+        music_volume = int(state.get("music_volume", 100) or 100)
+        audio_state = (
+            f"sounds {'on' if sounds_enabled else 'off'} ({sounds_volume}%), "
+            f"music {'on' if music_enabled else 'off'} ({music_volume}%){' playing' if state.get('music_active') else ''}"
+        )
+        audio_state = "".join(audio_state)
         lines = [
             f"Profile: {tab['profile']}",
             f"Model: {model} ({provider})",
@@ -464,7 +467,7 @@ def _render(stdscr, state: dict, footer_status: str, bottom_widget: _BottomWidge
             (("1-9"), "select tab"),
             ("m", "music toggle"),
             ("s", "music stop"),
-            ("M", "mute toggle"),
+            ("M", "sounds toggle"),
             ("?", "show this overlay"),
             ("q / Esc", "leave HiveMind table"),
         ]

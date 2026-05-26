@@ -83,6 +83,11 @@ class SidebarWidgetTests(unittest.TestCase):
 
     def test_render_shows_recent_events_and_unread_counts(self):
         state = {
+            "sounds_enabled": True,
+            "sounds_volume": 100,
+            "music_enabled": True,
+            "music_volume": 100,
+            "music_active": True,
             "tabs": [
                 {
                     "profile": "default",
@@ -126,6 +131,7 @@ class SidebarWidgetTests(unittest.TestCase):
             _render(window, state, "rpc:state ok", DummyBottomWidget(), 0)
 
         rendered = collect_lines(window.cells)
+        self.assertIn("Audio: sounds on (100%), music on (100%) playing", rendered)
         self.assertIn("·3", rendered)
         self.assertIn("Unread: 0", rendered)
         self.assertIn("Recent:", rendered)

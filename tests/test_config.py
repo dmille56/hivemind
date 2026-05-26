@@ -29,9 +29,13 @@ class ConfigTests(unittest.TestCase):
                 '\n'.join(
                     [
                         'milli_binary = "tools/milli"',
+                        'music_enabled = false',
+                        'music_volume = 73',
+                        'music_path = "assets/audio/music.mp3"',
                         '',
                         '[profiles.default]',
                         'permission_request_sound = "assets/audio/permission_request.wav"',
+                        'sounds_volume = 88',
                     ]
                 )
                 + "\n",
@@ -41,10 +45,14 @@ class ConfigTests(unittest.TestCase):
             config = load_config(config_path)
 
             self.assertEqual(config.milli_binary, "tools/milli")
+            self.assertFalse(config.music_enabled)
+            self.assertEqual(config.music_volume, 73)
+            self.assertEqual(config.music_path, (root / "assets" / "audio" / "music.mp3").resolve())
             self.assertEqual(
                 config.profile().permission_request_sound,
                 (root / "assets" / "audio" / "permission_request.wav").resolve(),
             )
+            self.assertEqual(config.profile().sounds_volume, 88)
 
 
 if __name__ == "__main__":

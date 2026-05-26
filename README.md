@@ -11,7 +11,7 @@ It manages agent tabs, tracks daemon state, shows status indicators, plays sound
 - Pi RPC agent per tab
 - status indicators for busy, idle, new, stale, requesting permissions, and error states
 - profile-based sounds and animation assets
-- optional background music and mute controls
+- optional background music plus separate sound/music controls
 - per-tab model, session, and last-event metadata
 
 ## Requirements
@@ -62,8 +62,8 @@ Useful config keys:
 - `milli_binary` to override the `milli` executable
 - `sidebar_width` to change the sidebar width
 - `stale_after_seconds` to tune stale detection
-- `music_enabled` to disable background music globally
-- per-profile `sounds_enabled`, `animation_path`, `music_path`, and sound overrides
+- global `music_enabled`, `music_volume`, and `music_path`
+- per-profile `sounds_enabled`, `sounds_volume`, `animation_path`, and sound overrides
 - `mp3` and `ogg` assets are fine for sounds and music
 - `permission_request_sound` for permission prompts / approval requests
 
@@ -110,11 +110,15 @@ Other useful controls:
 hivemind ctl hints
 hivemind ctl debug
 hivemind ctl prompt "Continue."
+hivemind ctl music-enable
+hivemind ctl music-disable
+hivemind ctl music-volume 80
 hivemind ctl music-toggle
 hivemind ctl music-stop
-hivemind ctl mute-toggle
-hivemind ctl mute
-hivemind ctl unmute
+hivemind ctl sounds-enable
+hivemind ctl sounds-disable
+hivemind ctl sounds-volume 80
+hivemind ctl sounds-toggle
 ```
 
 ### Generate tmux bindings
@@ -153,7 +157,7 @@ Bindings:
 - `prefix + h`, then `?`: show the hint overlay
 - `prefix + h`, then `m`: toggle background music
 - `prefix + h`, then `s`: stop background music
-- `prefix + h`, then `M`: mute or unmute sounds
+- `prefix + h`, then `M`: toggle sound effects
 - `prefix + h`, then `q` or `Escape`: leave the HiveMind table
 
 Opening the sidebar with `prefix + h`, then `h` also flashes the hint overlay for a few seconds.

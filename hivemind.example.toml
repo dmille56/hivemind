@@ -8,16 +8,18 @@ sidebar_width = 48
 sidebar_theme = "default"
 stale_after_seconds = 300
 music_enabled = true
+music_volume = 100
+music_path = "assets/audio/music.mp3"
 
 [profiles.default]
 title = "default"
 model = "gpt-5.4-nano"
 provider = "openai"
 sounds_enabled = true
+sounds_volume = 100
 animation_path = "assets/animations/ai_genie.milli"
 # create_sound = "assets/audio/create.mp3"
 # select_sound = "assets/audio/select.mp3"
 # delete_sound = "assets/audio/delete.mp3"
 # finish_sound = "assets/audio/finish.mp3"
 # permission_request_sound = "assets/audio/permission_request.mp3"
-# music_path = "assets/audio/music.mp3"

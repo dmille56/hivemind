@@ -237,10 +237,16 @@ def build_parser() -> argparse.ArgumentParser:
     ctl_sub.add_parser("shutdown")
     ctl_sub.add_parser("debug")
     ctl_sub.add_parser("music-toggle")
+    ctl_sub.add_parser("music-enable")
+    ctl_sub.add_parser("music-disable")
+    music_volume = ctl_sub.add_parser("music-volume")
+    music_volume.add_argument("volume", type=int)
     ctl_sub.add_parser("music-stop")
-    ctl_sub.add_parser("mute-toggle")
-    ctl_sub.add_parser("mute")
-    ctl_sub.add_parser("unmute")
+    ctl_sub.add_parser("sounds-toggle")
+    ctl_sub.add_parser("sounds-enable")
+    ctl_sub.add_parser("sounds-disable")
+    sounds_volume = ctl_sub.add_parser("sounds-volume")
+    sounds_volume.add_argument("volume", type=int)
     select = ctl_sub.add_parser("select")
     select.add_argument("index", type=int)
     prompt = ctl_sub.add_parser("prompt")
@@ -292,6 +298,8 @@ def main(argv: list[str] | None = None) -> int:
             payload = {"index": args.index}
         elif args.ctl_command == "prompt":
             payload = {"message": args.message}
+        elif args.ctl_command in {"music-volume", "sounds-volume"}:
+            payload = {"volume": args.volume}
         elif args.ctl_command == "new":
             anchor = _tmux_anchor_pane_id()
             if anchor:

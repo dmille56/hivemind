@@ -74,7 +74,7 @@ bind-key -T hivemind 9 run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'select', 
 bind-key -T hivemind ? run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'hints']))}"
 bind-key -T hivemind m run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'music-toggle']))}"
 bind-key -T hivemind s run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'music-stop']))}"
-bind-key -T hivemind M run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'mute-toggle']))}"
+bind-key -T hivemind M run-shell -b "{_tmux_binding(_tmux_cmd(['ctl', 'sounds-toggle']))}"
 bind-key -T hivemind Escape switch-client -T prefix
 bind-key -T hivemind q switch-client -T prefix
 '''.strip() + "\n"

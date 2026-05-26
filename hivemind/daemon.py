@@ -33,7 +33,6 @@ def _warn_missing_audio_assets(config: AppConfig) -> None:
         "delete_sound",
         "finish_sound",
         "permission_request_sound",
-        "music_path",
     )
 
     for profile in config.profiles.values():
@@ -42,6 +41,15 @@ def _warn_missing_audio_assets(config: AppConfig) -> None:
             if path is None or path.exists():
                 continue
             missing.setdefault(path, []).append(f"{profile.name}.{field_name}")
+
+    if config.music_path is not None and not config.music_path.exists():
+        missing.setdefault(config.music_path, []).append("music_path")
+    elif config.music_path is None:
+        for profile in config.profiles.values():
+            path = profile.music_path
+            if path is None or path.exists():
+                continue
+            missing.setdefault(path, []).append(f"{profile.name}.music_path")
 
     if not missing:
         return
@@ -219,7 +227,12 @@ class HiveMindDaemon:
         return self.config.profile(tab.profile)
 
     def _tab_music_path(self, tab: Tab) -> Path | None:
-        return self._profile_for_tab(tab).music_path
+        return self.config.music_path or self._profile_for_tab(tab).music_path
+
+    def _active_profile(self) -> ProfileConfig:
+        if not self.tabs:
+            return self.config.profile()
+        return self._profile_for_tab(self.active_tab())
 
     def _record_tab_event(
         self,
@@ -310,13 +323,14 @@ class HiveMindDaemon:
         self._watchers.difference_update(dead)
 
     async def _sync_music(self) -> None:
-        if not self.config.music_enabled:
+        if not self.config.music_enabled or not self.tabs:
             self.sound.stop_music()
             return
-        if not self.tabs:
-            self.sound.stop_music()
-            return
-        self.sound.start_music(self._tab_music_path(self.active_tab()))
+        self.sound.start_music(
+            self._tab_music_path(self.active_tab()),
+            enabled=self.config.music_enabled,
+            volume=self.config.music_volume,
+        )
 
     def _tab_snapshot(self, tab: Tab) -> TabSnapshot:
         profile = self._profile_for_tab(tab)
@@ -717,17 +731,19 @@ class HiveMindDaemon:
         if not profile.sounds_enabled:
             return
         if action == "create":
-            self.sound.play_sound(profile.create_sound)
-            if self.config.music_enabled and profile.music_path:
-                self.sound.start_music(profile.music_path)
+            self.sound.play_sound(profile.create_sound, enabled=profile.sounds_enabled, volume=profile.sounds_volume)
         elif action == "select":
-            self.sound.play_sound(profile.select_sound)
+            self.sound.play_sound(profile.select_sound, enabled=profile.sounds_enabled, volume=profile.sounds_volume)
         elif action == "delete":
-            self.sound.play_sound(profile.delete_sound)
+            self.sound.play_sound(profile.delete_sound, enabled=profile.sounds_enabled, volume=profile.sounds_volume)
         elif action == "finish":
-            self.sound.play_sound(profile.finish_sound)
+            self.sound.play_sound(profile.finish_sound, enabled=profile.sounds_enabled, volume=profile.sounds_volume)
         elif action == "permission_request":
-            self.sound.play_sound(profile.permission_request_sound)
+            self.sound.play_sound(
+                profile.permission_request_sound,
+                enabled=profile.sounds_enabled,
+                volume=profile.sounds_volume,
+            )
 
     async def prompt(self, text: str) -> None:
         tab = self.active_tab()
@@ -827,23 +843,40 @@ class HiveMindDaemon:
         await self._broadcast_state()
 
     async def toggle_music(self) -> None:
-        if not self.config.music_enabled:
-            return
-        if self.sound.music_active:
-            self.sound.stop_music()
-        else:
-            await self._sync_music()
+        self.config.music_enabled = not self.config.music_enabled
+        await self._sync_music()
+        await self._broadcast_state()
+
+    async def set_music_enabled(self, enabled: bool) -> None:
+        self.config.music_enabled = enabled
+        await self._sync_music()
+        await self._broadcast_state()
+
+    async def set_music_volume(self, volume: int) -> None:
+        self.config.music_volume = max(0, min(100, int(volume)))
+        await self._sync_music()
         await self._broadcast_state()
 
     async def stop_music(self) -> None:
         self.sound.stop_music()
         await self._broadcast_state()
 
-    async def set_muted(self, muted: bool) -> None:
-        self.sound.set_muted(muted)
+    async def set_sounds_enabled(self, enabled: bool) -> None:
+        self._active_profile().sounds_enabled = enabled
+        await self._broadcast_state()
+
+    async def toggle_sounds(self) -> None:
+        profile = self._active_profile()
+        profile.sounds_enabled = not profile.sounds_enabled
+        await self._broadcast_state()
+
+    async def set_sounds_volume(self, volume: int) -> None:
+        profile = self._active_profile()
+        profile.sounds_volume = max(0, min(100, int(volume)))
         await self._broadcast_state()
 
     def snapshot(self) -> dict:
+        active_profile = self._active_profile()
         tabs = [
             self._tab_snapshot(tab).__dict__
             for tab in self.tabs
@@ -853,7 +886,10 @@ class HiveMindDaemon:
             "hint_overlay_started_at": self.hint_overlay_started_at,
             "hint_overlay_until": self.hint_overlay_until,
             "active_index": self.active_index,
-            "audio_muted": self.sound.muted,
+            "sounds_enabled": active_profile.sounds_enabled,
+            "sounds_volume": active_profile.sounds_volume,
+            "music_enabled": self.config.music_enabled,
+            "music_volume": self.config.music_volume,
             "music_active": self.sound.music_active,
             "tabs": tabs,
             "animation": {
@@ -932,27 +968,51 @@ class HiveMindDaemon:
                     return {"ok": True, "state": self.snapshot()}
                 except Exception as exc:
                     return {"ok": False, "error": str(exc)}
+            if command == "music-enable":
+                try:
+                    await self.set_music_enabled(True)
+                    return {"ok": True, "state": self.snapshot()}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
+            if command == "music-disable":
+                try:
+                    await self.set_music_enabled(False)
+                    return {"ok": True, "state": self.snapshot()}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
+            if command == "music-volume":
+                try:
+                    await self.set_music_volume(int(payload.get("volume", 100)))
+                    return {"ok": True, "state": self.snapshot()}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
             if command == "music-stop":
                 try:
                     await self.stop_music()
                     return {"ok": True, "state": self.snapshot()}
                 except Exception as exc:
                     return {"ok": False, "error": str(exc)}
-            if command == "mute-toggle":
+            if command == "sounds-toggle":
                 try:
-                    await self.set_muted(not self.sound.muted)
+                    await self.toggle_sounds()
                     return {"ok": True, "state": self.snapshot()}
                 except Exception as exc:
                     return {"ok": False, "error": str(exc)}
-            if command == "mute":
+            if command == "sounds-enable":
                 try:
-                    await self.set_muted(True)
+                    await self.set_sounds_enabled(True)
                     return {"ok": True, "state": self.snapshot()}
                 except Exception as exc:
                     return {"ok": False, "error": str(exc)}
-            if command == "unmute":
+            if command == "sounds-disable":
                 try:
-                    await self.set_muted(False)
+                    await self.set_sounds_enabled(False)
+                    return {"ok": True, "state": self.snapshot()}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
+            if command == "sounds-volume":
+                try:
+                    await self.set_sounds_volume(int(payload.get("volume", 100)))
                     return {"ok": True, "state": self.snapshot()}
                 except Exception as exc:
                     return {"ok": False, "error": str(exc)}

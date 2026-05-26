@@ -39,11 +39,11 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
                 state_dir=root / ".hivemind",
                 socket_path=root / ".hivemind" / "socket",
                 pi_config_dir=root / ".pi-agent",
+                music_path=root / "missing.mp3",
                 profiles={
                     "default": ProfileConfig(
                         name="default",
                         create_sound=create_sound,
-                        music_path=root / "missing.mp3",
                     )
                 },
             )
@@ -517,7 +517,7 @@ class DaemonTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(daemon.sound, "play_sound") as play_sound:
                 await daemon._handle_event(tab, {"type": "extension_ui_request", "reason": "tool approval"})
 
-            play_sound.assert_called_once_with(permission_sound)
+            play_sound.assert_called_once_with(permission_sound, enabled=True, volume=100)
             self.assertEqual(tab.state, "requesting_permissions")
 
 
