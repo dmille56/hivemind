@@ -88,10 +88,6 @@
           ];
 
           shellHook = ''
-            export PI_CODING_AGENT_DIR="$PWD/.pi-agent"
-
-            mkdir -p "$PI_CODING_AGENT_DIR"
-
             if command -v pi >/dev/null 2>&1; then
               echo "HiveMind shell ready: python $(python --version), pi $(pi --version), tmux $(tmux -V)"
             else
