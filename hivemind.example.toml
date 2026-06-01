@@ -1,6 +1,6 @@
 state_dir = ".hivemind"
 socket_path = ".hivemind/socket"
-pi_config_dir = ".pi-agent"
+# pi_config_dir = ".pi-agent"
 animation_path = "assets/animations/ai_genie.milli"
 # milli_binary = "/absolute/path/to/milli"
 default_profile = "default"
