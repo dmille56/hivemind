@@ -100,7 +100,7 @@ def load_config(path: Path | None = None) -> AppConfig:
     root_dir = cwd
     state_dir = _resolve_path(base_dir, data.get("state_dir")) or (root_dir / ".hivemind")
     socket_path = _resolve_path(base_dir, data.get("socket_path")) or (state_dir / "socket")
-    pi_config_dir = _resolve_path(base_dir, data.get("pi_config_dir")) or (root_dir / ".pi-agent")
+    pi_config_dir = _resolve_path(base_dir, data.get("pi_config_dir")) or (Path.home() / ".pi" / "agent")
 
     app = AppConfig(
         root_dir=root_dir,

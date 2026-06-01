@@ -24,7 +24,7 @@ class PiRpcProcess:
         self.session_dir.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
         env.update(self.env)
-        env.setdefault("PI_CODING_AGENT_DIR", str(self.cwd / ".pi-agent"))
+        env.setdefault("PI_CODING_AGENT_DIR", str(Path.home() / ".pi" / "agent"))
         command = "exec -a {} {} --mode rpc --session-dir {}".format(
             shlex.quote(self.process_name),
             shlex.quote(self.pi_binary),

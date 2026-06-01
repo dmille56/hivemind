@@ -18,6 +18,7 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(config.default_profile, "default")
                 self.assertIn("default", config.profiles)
                 self.assertEqual(config.sidebar_theme, "default")
+                self.assertEqual(config.pi_config_dir, Path.home() / ".pi" / "agent")
             finally:
                 os.chdir(cwd)
 
